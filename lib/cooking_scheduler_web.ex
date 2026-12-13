@@ -90,6 +90,7 @@ defmodule CookingSchedulerWeb do
 
       # Common modules used in templates
       alias Phoenix.LiveView.JS
+      alias CookingSchedulerWeb.GraphComponents
       alias CookingSchedulerWeb.Layouts
 
       # Routes generation with the ~p sigil

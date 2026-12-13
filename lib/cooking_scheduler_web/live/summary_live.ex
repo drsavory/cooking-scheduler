@@ -6,7 +6,7 @@ defmodule CookingSchedulerWeb.SummaryLive do
   """
   use CookingSchedulerWeb, :live_view
 
-  alias CookingScheduler.{Duration, Kitchen, Meals, Photos, Planner}
+  alias CookingScheduler.{Duration, Kitchen, Meals, Photos, Planner, Storage}
   alias CookingScheduler.Meals.Meal
   alias CookingSchedulerWeb.{PhotoGallery, PhotoViewer}
 
@@ -97,6 +97,29 @@ defmodule CookingSchedulerWeb.SummaryLive do
     end
   end
 
+  # Deleting from the viewer: any photo, the meal's or a dish's. The viewer stays on the
+  # photo that slides into its place, and closes when none are left.
+  def handle_event("viewer_delete", %{"photo" => id}, socket) do
+    photo = Photos.get_photo!(id)
+    {:ok, _} = Photos.delete_photo(photo)
+
+    # A dish's gallery holds its own list; tell it.
+    if dish =
+         photo.meal_dish_id && Enum.find(socket.assigns.dishes, &(&1.id == photo.meal_dish_id)),
+       do: send_update(PhotoGallery, id: "dish-photos-#{dish.id}", owner: dish)
+
+    socket = load_photos(socket)
+
+    viewer =
+      case {socket.assigns.photos, socket.assigns.viewer} do
+        {[], _} -> nil
+        {_, nil} -> nil
+        {photos, v} -> %{v | index: min(v.index, length(photos) - 1)}
+      end
+
+    {:noreply, socket |> assign(:viewer, viewer) |> put_flash(:info, "Photo deleted")}
+  end
+
   def handle_event("viewer_" <> _ = event, params, socket) do
     count = length(socket.assigns.photos)
     {:noreply, update(socket, :viewer, &PhotoViewer.handle(event, params, {&1, count}))}
@@ -161,51 +184,57 @@ defmodule CookingSchedulerWeb.SummaryLive do
         </button>
       </header>
 
-      <PhotoViewer.mosaic
-        :if={@photos != []}
-        id="summary-mosaic"
-        photos={@photos}
-        alt={@meal.name}
-        big={5}
-        open={&JS.push("view_photos", value: %{index: &1})}
-        class="pop-in mt-6 aspect-[2/1] rounded-[1.75rem] shadow-xl sm:aspect-[21/8]"
-      />
-
-      <%!-- The meal as a whole: its own photos beside what to change next time. --%>
-      <section
-        id="meal-photos-section"
-        class="mt-6 grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]"
-      >
-        <div class="glass rounded-[1.75rem] p-4">
-          <h2 class="mb-3 text-sm font-semibold uppercase tracking-wider text-base-content/60">
-            The table
+      <%!-- Every photo of the meal, in one place (ADR 0034). Added here, the photo is of the
+           meal as a whole; dish photos are added on each dish's card below. --%>
+      <section :if={Storage.enabled?()} id="meal-photos-section" class="mt-6">
+        <div class="mb-3 flex items-center gap-3">
+          <h2 class="flex flex-1 items-center gap-3 text-sm font-semibold uppercase tracking-wider text-base-content/60">
+            Photos
+            <span :if={@photos != []} class="rounded-full bg-base-content/10 px-2 py-0.5 text-xs">
+              {length(@photos)}
+            </span>
           </h2>
-          <.live_component module={PhotoGallery} id="meal-photos" owner={@meal} />
+          <.live_component module={PhotoGallery} id="meal-photos" owner={@meal} button />
         </div>
-        <div id="next-time" class="glass flex flex-col rounded-[1.75rem] p-4">
+        <PhotoViewer.mosaic
+          :if={@photos != []}
+          id="summary-mosaic"
+          photos={@photos}
+          alt={@meal.name}
+          big={5}
+          open={&JS.push("view_photos", value: %{index: &1})}
+          class="pop-in aspect-[2/1] rounded-[1.75rem] shadow-xl sm:aspect-[21/8]"
+        />
+        <div
+          :if={@photos == []}
+          id="no-photos"
+          class="flex aspect-[21/6] flex-col items-center justify-center gap-1 rounded-[1.75rem] border-2 border-dashed border-base-content/15 px-4 text-center text-sm text-base-content/50"
+        >
+          <.icon name="hero-camera" class="size-8" />
+          No photos yet. Add some of the whole meal with the button above, or of a dish on its card.
+        </div>
+      </section>
+
+      <section id="next-time" class="glass mt-6 rounded-[1.75rem] p-4">
+        <div class="mb-2 flex flex-wrap items-baseline gap-x-3">
           <h2 class="text-sm font-semibold uppercase tracking-wider text-base-content/60">
             Next time
           </h2>
-          <p class="mb-2 text-xs text-base-content/50">
+          <p class="text-xs text-base-content/50">
             Shows on the dishes and when you plan from this meal.
           </p>
-          <.form
-            for={@meal_form}
-            id="meal-notes-form"
-            phx-change="save_meal_notes"
-            class="flex flex-1 flex-col"
-          >
-            <textarea
-              id="meal-notes"
-              name={@meal_form[:next_time].name}
-              rows="4"
-              placeholder="The whole meal: timing, the table, what to skip…"
-              phx-debounce="600"
-              aria-label="Notes for next time"
-              class="textarea min-h-28 w-full flex-1 rounded-2xl"
-            >{@meal_form[:next_time].value}</textarea>
-          </.form>
         </div>
+        <.form for={@meal_form} id="meal-notes-form" phx-change="save_meal_notes">
+          <textarea
+            id="meal-notes"
+            name={@meal_form[:next_time].name}
+            rows="2"
+            placeholder="The whole meal: timing, the table, what to skip…"
+            phx-debounce="600"
+            aria-label="Notes for next time"
+            class="textarea w-full rounded-2xl"
+          >{@meal_form[:next_time].value}</textarea>
+        </.form>
       </section>
 
       <%!-- One card per dish: its photos, how its timing went, and a note for next time. --%>
@@ -279,6 +308,7 @@ defmodule CookingSchedulerWeb.SummaryLive do
         photos={@photos}
         title={@meal.name}
         subtitle={Calendar.strftime(@meal.date, "%d %b %Y")}
+        deletable
       />
     </Layouts.app>
     """

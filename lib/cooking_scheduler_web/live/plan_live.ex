@@ -568,13 +568,8 @@ defmodule CookingSchedulerWeb.PlanLive do
     "#{div(units, g)}/#{div(12, g)} free"
   end
 
-  defp bar_color(_row, %{over?: true}), do: "border-error/60 bg-error/15 text-error"
-
-  defp bar_color(%{kind: kind}, _bar) when kind != :oven,
-    do: "border-info/40 bg-info/15 text-base-content group-hover:bg-info/25"
-
-  defp bar_color(_row, _bar),
-    do: "border-primary/40 bg-primary/15 text-base-content group-hover:bg-primary/25"
+  defp bar_color(_row, %{over?: true}), do: GraphComponents.bar_tone(:oven, :over)
+  defp bar_color(%{kind: kind}, _bar), do: GraphComponents.bar_tone(kind, :planned)
 
   defp load_summary(%{slots: []}), do: "Not used"
 
@@ -743,7 +738,7 @@ defmodule CookingSchedulerWeb.PlanLive do
       <.step :if={@entry.dish.rest_minutes > 0} label="Serve" time={@entry.serve_at} />
       <span
         :if={@entry.dish.serve_offset_minutes != 0}
-        class="badge badge-accent badge-soft badge-sm"
+        class="badge badge-info badge-soft badge-sm"
         title="Served at a different time from the main"
       >
         {MealDish.course(@entry.dish.serve_offset_minutes)}
@@ -1518,7 +1513,7 @@ defmodule CookingSchedulerWeb.PlanLive do
           </div>
         </div>
 
-        <div class="flex items-center gap-3 rounded-2xl bg-gradient-to-br from-primary to-secondary py-2 pl-4 pr-2 text-primary-content shadow-lg shadow-primary/20">
+        <div class="flex items-center gap-3 rounded-2xl hero-panel py-2 pl-4 pr-2">
           <.icon name="hero-bell-alert" class="size-5" />
           <span class="text-sm font-medium">Dinner at</span>
           <input

@@ -208,6 +208,97 @@ defmodule CookingSchedulerWeb.CookLiveTest do
     assert has_element?(lv, "#overview-serve-#{13 * 60 + 30}")
   end
 
+  test "the timeline has the same appliance blocks as the plan's kitchen load", %{
+    conn: conn,
+    turkey: turkey
+  } do
+    {:ok, plan, _} = live(conn, ~p"/meals/#{turkey.meal_id}/plan")
+    {:ok, cook, _} = live(conn, cook_path())
+
+    blocks = fn lv, selector, prefix ->
+      lv
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(selector)
+      |> LazyHTML.attribute("id")
+      |> Enum.map(&String.replace_prefix(&1, prefix, ""))
+    end
+
+    busy =
+      plan
+      |> blocks.("#kitchen-load [id^=load-][id$=-slots]:has([id^=load-bar-])", "load-")
+      |> Enum.map(&String.replace_suffix(&1, "-slots", ""))
+
+    assert busy != []
+
+    # Dishes with no appliance aren't on the plan's graph; here they come last.
+    assert blocks.(cook, "[id^=overview-group-label-]", "overview-group-label-") ==
+             busy ++ ["none"]
+
+    assert has_element?(cook, "#overview-group-rings-medium")
+  end
+
+  test "an appliance's status and the dish's bar follow the cooking", %{
+    conn: conn,
+    turkey: turkey
+  } do
+    {:ok, lv, _} = live(conn, cook_path())
+    refute has_element?(lv, "[id^=overview-group-label-]", "1 in now")
+    refute has_element?(lv, "#overview-row-#{turkey.id} .bg-primary")
+
+    {:ok, _} = Meals.start_cooking(turkey, 300)
+    {:ok, lv, _} = live(conn, cook_path())
+    assert has_element?(lv, "[id^=overview-group-label-]", "1 in now")
+    assert has_element?(lv, "#overview-row-#{turkey.id} .bg-primary")
+  end
+
+  describe "time scale" do
+    test "starts with the whole meal and zooms to the next hour", %{conn: conn, turkey: turkey} do
+      {:ok, lv, _} = live(conn, cook_path())
+      assert has_element?(lv, "#overview-scale-all[aria-pressed=true]")
+      refute has_element?(lv, "#overview-hidden")
+
+      lv |> element("#overview-scale-1h") |> render_click()
+
+      assert has_element?(lv, "#overview-scale-1h[aria-pressed=true]")
+      assert has_element?(lv, "#overview-now")
+      assert has_element?(lv, "#overview-hidden")
+      # Dinner at 13:30 is well past 06:00.
+      refute has_element?(lv, "#overview-serve-#{13 * 60 + 30}")
+
+      lv |> element("#overview-scale-all") |> render_click()
+      assert has_element?(lv, "#overview-row-#{turkey.id}")
+      refute has_element?(lv, "#overview-hidden")
+    end
+
+    test "from now drops dishes that are finished with", %{conn: conn, turkey: turkey} do
+      {:ok, turkey} = Meals.start_cooking(turkey, 300)
+      {:ok, _} = Meals.finish_cooking(turkey, 400)
+      set_clock(12, 0)
+      {:ok, lv, _} = live(conn, cook_path())
+      assert has_element?(lv, "#overview-row-#{turkey.id}")
+
+      lv |> element("#overview-scale-rest") |> render_click()
+      refute has_element?(lv, "#overview-row-#{turkey.id}")
+      assert has_element?(lv, "#overview-serve-#{13 * 60 + 30}")
+    end
+
+    test "every scale draws at any point in the day", %{conn: conn} do
+      for hour <- [5, 9, 12, 13, 15], scale <- ~w(all rest 2h 1h) do
+        set_clock(hour, 20)
+        {:ok, lv, _} = live(conn, cook_path())
+        lv |> element("#overview-scale-#{scale}") |> render_click()
+        assert has_element?(lv, "#overview-now")
+      end
+    end
+
+    test "ignores a scale it doesn't know", %{conn: conn} do
+      {:ok, lv, _} = live(conn, cook_path())
+      render_hook(lv, "set_scale", %{"scale" => "nope"})
+      assert has_element?(lv, "#overview-scale-all[aria-pressed=true]")
+    end
+  end
+
   describe "oven tasks and alerts" do
     test "preheating the oven is a task, ticked off and undone like any other", %{
       conn: conn,

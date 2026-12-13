@@ -42,6 +42,10 @@ defmodule CookingSchedulerWeb.PhotoViewer do
   attr :subtitle, :string, default: nil
   attr :link, :string, default: nil, doc: "a 'How it went' link, when shown away from the meal"
 
+  attr :deletable, :boolean,
+    default: false,
+    doc: "offer to delete the photo on show; confirmed, it sends `viewer_delete` with `photo`"
+
   def viewer(assigns) do
     count = length(assigns.photos)
     index = assigns.index
@@ -78,6 +82,19 @@ defmodule CookingSchedulerWeb.PhotoViewer do
         >
           How it went
         </.link>
+        <.confirm_button
+          :if={@deletable}
+          id="photo-viewer-delete"
+          title="Delete this photo?"
+          message="This can't be undone."
+          confirm_label="Delete"
+          tone={:danger}
+          on_confirm={JS.push("viewer_delete", value: %{photo: @current.photo.id})}
+          aria-label="Delete this photo"
+          class="btn btn-sm btn-circle btn-ghost text-white hover:bg-error/30"
+        >
+          <.icon name="hero-trash" class="size-4" />
+        </.confirm_button>
         <button
           type="button"
           id="photo-viewer-close"

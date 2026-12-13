@@ -196,9 +196,9 @@ defmodule CookingSchedulerWeb.HomeLive do
   defp method_icon(:ring), do: "hero-stop-circle"
   defp method_icon(:appliance), do: "hero-bolt"
 
-  defp method_gradient(:oven), do: "from-orange-400 to-rose-500"
-  defp method_gradient(:ring), do: "from-emerald-400 to-teal-500"
-  defp method_gradient(:appliance), do: "from-amber-300 to-yellow-500"
+  defp method_tone(:oven), do: "bg-primary/15 text-primary"
+  defp method_tone(:ring), do: "bg-info/15 text-info"
+  defp method_tone(:appliance), do: "bg-warning/15 text-warning"
 
   defp stagger(i), do: "animation-delay: #{min(i, 12) * 45}ms"
 
@@ -237,7 +237,7 @@ defmodule CookingSchedulerWeb.HomeLive do
   defp date_tile(assigns) do
     ~H"""
     <div class={[
-      "grid shrink-0 place-items-center bg-gradient-to-br from-primary to-accent text-primary-content shadow-lg shadow-primary/25",
+      "grid shrink-0 place-items-center tile-primary shadow-lg shadow-primary/25",
       (@small && "size-12 rounded-xl") || "size-16 rounded-2xl"
     ]}>
       <div class="text-center leading-none">
@@ -526,16 +526,16 @@ defmodule CookingSchedulerWeb.HomeLive do
           <div
             :if={@next}
             id="next-up"
-            class="pop-in relative z-10 flex flex-col gap-4 rounded-[1.75rem] bg-gradient-to-br from-primary via-primary to-secondary p-5 text-primary-content shadow-lg shadow-primary/20"
+            class="pop-in relative z-10 flex flex-col gap-4 rounded-[1.75rem] hero-panel p-5"
           >
             <div class="flex items-center gap-4">
               <.date_tile date={@next.meal.date} />
               <div class="min-w-0 flex-1">
-                <p class="text-xs font-semibold uppercase tracking-[0.2em] text-primary-content/70">
+                <p class="text-xs font-semibold uppercase tracking-[0.2em] text-primary-content/90">
                   Next up · {Dates.relative(@next.meal.date)}
                 </p>
                 <h2 class="truncate text-2xl font-extrabold tracking-tight">{@next.meal.name}</h2>
-                <p class="text-sm text-primary-content/80">
+                <p class="text-sm text-primary-content/90">
                   Dinner at {Calendar.strftime(@next.meal.serve_at, "%H:%M")} · {plural(
                     @next.dishes,
                     "dish",
@@ -825,8 +825,8 @@ defmodule CookingSchedulerWeb.HomeLive do
             class="glass glass-lift pop-in group relative flex items-center gap-3 rounded-2xl p-3 pr-2"
           >
             <span class={[
-              "grid size-11 shrink-0 place-items-center rounded-xl bg-gradient-to-br text-white shadow-md",
-              method_gradient(d.method)
+              "grid size-11 shrink-0 place-items-center rounded-xl",
+              method_tone(d.method)
             ]}>
               <.icon name={method_icon(d.method)} class="size-5" />
             </span>

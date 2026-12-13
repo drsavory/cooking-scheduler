@@ -18,32 +18,34 @@
   themes: false;
 }
 
-/* Themes: warm "kitchen" palette - cream & pine-green light, charcoal & ember dark. */
+/* Themes (ADR 0035): dusk-blue slate with apricot in the dark, the same hues on airy white in
+   the light. Surfaces step up from the page: --page, then base-200 wells, then base-100 cards.
+   Primary is orange and error is rose, so "cooking" never reads as "late". */
 @plugin "daisyui/packages/bundle/daisyui-theme" {
   name: "dark";
   default: false;
   prefersdark: true;
   color-scheme: "dark";
-  --color-base-100: oklch(23% 0.012 50);
-  --color-base-200: oklch(19.5% 0.01 50);
-  --color-base-300: oklch(31% 0.014 50);
-  --color-base-content: oklch(95% 0.012 80);
-  --color-primary: oklch(68% 0.19 38);
-  --color-primary-content: oklch(18% 0.03 38);
-  --color-secondary: oklch(70% 0.1 160);
-  --color-secondary-content: oklch(18% 0.03 160);
-  --color-accent: oklch(82% 0.14 85);
-  --color-accent-content: oklch(22% 0.04 85);
-  --color-neutral: oklch(30% 0.014 50);
-  --color-neutral-content: oklch(95% 0.012 80);
-  --color-info: oklch(70% 0.12 240);
-  --color-info-content: oklch(18% 0.03 240);
-  --color-success: oklch(72% 0.14 155);
-  --color-success-content: oklch(18% 0.03 155);
-  --color-warning: oklch(80% 0.15 80);
-  --color-warning-content: oklch(22% 0.04 80);
-  --color-error: oklch(66% 0.21 22);
-  --color-error-content: oklch(18% 0.04 22);
+  --color-base-100: oklch(35.5% 0.026 262);
+  --color-base-200: oklch(31.5% 0.025 262);
+  --color-base-300: oklch(46% 0.028 262);
+  --color-base-content: oklch(97% 0.006 80);
+  --color-primary: oklch(79% 0.115 52);
+  --color-primary-content: oklch(25% 0.045 45);
+  --color-secondary: oklch(80% 0.075 180);
+  --color-secondary-content: oklch(25% 0.035 190);
+  --color-accent: oklch(87% 0.095 88);
+  --color-accent-content: oklch(28% 0.045 80);
+  --color-neutral: oklch(46% 0.028 262);
+  --color-neutral-content: oklch(97% 0.006 80);
+  --color-info: oklch(78% 0.095 240);
+  --color-info-content: oklch(24% 0.04 250);
+  --color-success: oklch(81% 0.115 155);
+  --color-success-content: oklch(25% 0.045 160);
+  --color-warning: oklch(85% 0.125 85);
+  --color-warning-content: oklch(28% 0.05 75);
+  --color-error: oklch(77% 0.13 12);
+  --color-error-content: oklch(23% 0.05 12);
   --radius-selector: 0.75rem;
   --radius-field: 0.75rem;
   --radius-box: 1.25rem;
@@ -59,26 +61,26 @@
   default: true;
   prefersdark: false;
   color-scheme: "light";
-  --color-base-100: oklch(99% 0.004 85);
-  --color-base-200: oklch(96.5% 0.01 85);
-  --color-base-300: oklch(91% 0.014 85);
-  --color-base-content: oklch(24% 0.02 50);
-  --color-primary: oklch(55% 0.2 33);
-  --color-primary-content: oklch(98% 0.01 33);
-  --color-secondary: oklch(42% 0.09 160);
-  --color-secondary-content: oklch(98% 0.01 160);
-  --color-accent: oklch(78% 0.15 85);
-  --color-accent-content: oklch(25% 0.05 85);
-  --color-neutral: oklch(30% 0.02 50);
-  --color-neutral-content: oklch(97% 0.008 85);
-  --color-info: oklch(60% 0.14 240);
-  --color-info-content: oklch(98% 0.01 240);
-  --color-success: oklch(60% 0.14 155);
-  --color-success-content: oklch(98% 0.01 155);
-  --color-warning: oklch(78% 0.15 80);
-  --color-warning-content: oklch(25% 0.05 80);
-  --color-error: oklch(58% 0.23 25);
-  --color-error-content: oklch(98% 0.01 25);
+  --color-base-100: oklch(99.5% 0.002 262);
+  --color-base-200: oklch(96% 0.006 262);
+  --color-base-300: oklch(90.5% 0.01 262);
+  --color-base-content: oklch(21% 0.03 265);
+  --color-primary: oklch(57% 0.175 38);
+  --color-primary-content: oklch(99% 0.005 60);
+  --color-secondary: oklch(47% 0.075 190);
+  --color-secondary-content: oklch(99% 0.005 190);
+  --color-accent: oklch(80% 0.125 78);
+  --color-accent-content: oklch(30% 0.06 70);
+  --color-neutral: oklch(35% 0.03 265);
+  --color-neutral-content: oklch(98% 0.004 262);
+  --color-info: oklch(53% 0.11 245);
+  --color-info-content: oklch(99% 0.005 245);
+  --color-success: oklch(51% 0.11 158);
+  --color-success-content: oklch(99% 0.005 158);
+  --color-warning: oklch(55% 0.115 72);
+  --color-warning-content: oklch(99% 0.01 80);
+  --color-error: oklch(54% 0.19 12);
+  --color-error-content: oklch(99% 0.005 12);
   --radius-selector: 0.75rem;
   --radius-field: 0.75rem;
   --radius-box: 1.25rem;
@@ -105,6 +107,50 @@ html { scrollbar-gutter: stable; }
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 body { font-feature-settings: "cv11", "ss01"; -webkit-font-smoothing: antialiased; }
 
+
+/* What the two themes need beyond daisyUI's own tokens. */
+:root {
+  --page: oklch(97.3% 0.006 262);
+  --glow-a: oklch(86% 0.075 50);
+  --glow-b: oklch(88% 0.05 235);
+  --glow-c: oklch(90% 0.045 330);
+  --glow-strength: 0.5;
+  --glass-edge: rgb(255 255 255 / 0.7);
+  --glass-shadow: oklch(35% 0.04 265 / 0.2);
+  --hero-from: oklch(56.5% 0.165 42);
+  --hero-to: oklch(53% 0.165 8);
+}
+[data-theme=dark] {
+  --page: oklch(28.5% 0.026 264);
+  --glow-a: oklch(58% 0.09 35);
+  --glow-b: oklch(55% 0.09 255);
+  --glow-c: oklch(52% 0.08 310);
+  --glow-strength: 0.26;
+  --glass-edge: rgb(255 255 255 / 0.07);
+  --glass-shadow: oklch(15% 0.03 264 / 0.45);
+  --hero-from: oklch(47% 0.085 285);
+  --hero-to: oklch(52.5% 0.11 25);
+}
+html[data-theme] { background: var(--page); }
+
+/* The one loud panel on a screen: next up, the cook clock, serving time. Text on it is light in
+   both themes, so it carries its own primary for the white buttons, and a warning that stands out on it. */
+.hero-panel {
+  --color-primary: oklch(50% 0.13 38);
+  --color-primary-content: oklch(99% 0.005 60);
+  --color-warning: oklch(87% 0.125 85);
+  --color-warning-content: oklch(28% 0.05 75);
+  color: var(--color-primary-content);
+  background: linear-gradient(120deg, var(--hero-from), var(--hero-to));
+  box-shadow: 0 14px 30px -14px var(--glass-shadow);
+}
+
+/* Logo and date tiles. */
+.tile-primary {
+  color: var(--color-primary-content);
+  background: linear-gradient(135deg, var(--color-primary), color-mix(in oklab, var(--color-primary) 82%, var(--color-error)));
+}
+.hero-panel .tile-primary { background: rgb(255 255 255 / 0.18); box-shadow: none; }
 
 /* ---- Polish ---- */
 @keyframes pop-in {
@@ -133,48 +179,46 @@ body { font-feature-settings: "cv11", "ss01"; -webkit-font-smoothing: antialiase
 /* Slowly drifting aurora behind everything; JS nudges it with the pointer (--px/--py). */
 .aurora { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
 .aurora-blob {
-  position: absolute; border-radius: 9999px; filter: blur(80px); opacity: 0.55;
+  position: absolute; border-radius: 9999px; filter: blur(100px); opacity: var(--glow-strength);
   translate: calc(var(--px, 0) * var(--depth, 20px)) calc(var(--py, 0) * var(--depth, 20px));
   transition: translate 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .aurora-a { --depth: 40px; width: 38rem; height: 38rem; left: -10rem; top: -12rem;
-  background: var(--color-primary); animation: drift-a 22s ease-in-out infinite; }
+  background: var(--glow-a); animation: drift-a 22s ease-in-out infinite; }
 .aurora-b { --depth: -30px; width: 34rem; height: 34rem; right: -8rem; top: 8rem;
-  background: var(--color-secondary); animation: drift-b 28s ease-in-out infinite; }
+  background: var(--glow-b); animation: drift-b 28s ease-in-out infinite; }
 .aurora-c { --depth: 24px; width: 30rem; height: 30rem; left: 30%; bottom: -14rem;
-  background: var(--color-accent); opacity: 0.4; animation: drift-a 32s ease-in-out infinite reverse; }
-[data-theme=dark] .aurora-blob { opacity: 0.28; }
+  background: var(--glow-c); animation: drift-a 32s ease-in-out infinite reverse; }
 @keyframes drift-a { 0%,100% { transform: translate(0,0) scale(1); } 50% { transform: translate(8rem,5rem) scale(1.15); } }
 @keyframes drift-b { 0%,100% { transform: translate(0,0) scale(1.1); } 50% { transform: translate(-7rem,6rem) scale(0.95); } }
 
 .glass {
   position: relative; isolation: isolate;
   background: linear-gradient(145deg,
-    color-mix(in oklab, var(--color-base-100) 78%, transparent),
-    color-mix(in oklab, var(--color-base-100) 50%, transparent));
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
+    color-mix(in oklab, var(--color-base-100) 88%, transparent),
+    color-mix(in oklab, var(--color-base-100) 68%, transparent));
+  -webkit-backdrop-filter: blur(24px) saturate(130%);
+  backdrop-filter: blur(24px) saturate(130%);
   border: 1px solid color-mix(in oklab, var(--color-base-content) 9%, transparent);
   box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.55),
+    inset 0 1px 0 var(--glass-edge),
     0 1px 2px rgb(0 0 0 / 0.04),
-    0 18px 40px -18px rgb(0 0 0 / 0.22);
+    0 18px 40px -18px var(--glass-shadow);
   transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.35s;
 }
-[data-theme=dark] .glass { box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1), 0 18px 40px -18px rgb(0 0 0 / 0.7); }
 /* Light follows the pointer across the surface. */
 .glass::before {
   content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;
   opacity: 0; transition: opacity 0.3s;
   background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%),
-    color-mix(in oklab, var(--color-primary) 20%, transparent), transparent 65%);
+    color-mix(in oklab, var(--color-primary) 12%, transparent), transparent 65%);
 }
 .glass:hover::before { opacity: 1; }
 .glass-lift:hover { transform: translateY(-3px); box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.6), 0 2px 4px rgb(0 0 0 / 0.04), 0 28px 50px -18px rgb(0 0 0 / 0.3); }
+    inset 0 1px 0 var(--glass-edge), 0 2px 4px rgb(0 0 0 / 0.04), 0 28px 50px -18px var(--glass-shadow); }
 
 .gradient-text {
-  background: linear-gradient(100deg, var(--color-primary), var(--color-accent) 55%, var(--color-secondary));
+  background: linear-gradient(100deg, var(--color-primary), color-mix(in oklab, var(--color-primary) 55%, var(--color-error)) 50%, var(--color-primary));
   background-size: 200% auto; -webkit-background-clip: text; background-clip: text; color: transparent;
   animation: sheen 8s linear infinite;
 }
@@ -183,8 +227,8 @@ body { font-feature-settings: "cv11", "ss01"; -webkit-font-smoothing: antialiase
 /* Primary action: gradient, glow, and a light sweep on hover. */
 .btn-glow {
   position: relative; overflow: hidden; border: 0; color: var(--color-primary-content);
-  background: linear-gradient(135deg, var(--color-primary), color-mix(in oklab, var(--color-primary) 60%, var(--color-accent)));
-  box-shadow: 0 8px 22px -6px color-mix(in oklab, var(--color-primary) 70%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.35);
+  background: linear-gradient(135deg, var(--color-primary), color-mix(in oklab, var(--color-primary) 82%, var(--color-error)));
+  box-shadow: 0 8px 20px -10px color-mix(in oklab, var(--color-primary) 55%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.25);
   transition: transform 0.2s, box-shadow 0.2s;
 }
 .btn-glow::after {

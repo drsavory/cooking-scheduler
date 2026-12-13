@@ -7,6 +7,10 @@ defmodule CookingSchedulerWeb.CookLive do
 
   @tick_ms 15_000
 
+  # How much of the meal the graph shows (ADR 0037).
+  @scales [{"all", "All"}, {"rest", "From now"}, {"2h", "2h"}, {"1h", "1h"}]
+  @scale_keys Enum.map(@scales, &elem(&1, 0))
+
   @impl true
   def mount(%{"id" => id}, _session, socket) do
     meal = Meals.get_meal!(id)
@@ -16,7 +20,7 @@ defmodule CookingSchedulerWeb.CookLive do
       Meals.subscribe(meal)
     end
 
-    {:ok, load(socket, meal)}
+    {:ok, socket |> assign(:scale, "all") |> load(meal)}
   end
 
   # Reads the meal and its progress from the database and derives everything shown.
@@ -63,7 +67,15 @@ defmodule CookingSchedulerWeb.CookLive do
       later: later,
       next_task: Enum.find(open, &(&1.kind != :out or &1.entry.dish.cook_started_at != nil)),
       done: tasks |> Enum.filter(&(&1.state == :done)) |> Enum.reverse(),
-      overview: overview(lives, now, serve, projected),
+      overview:
+        overview(
+          lives,
+          Planner.load(entries, kitchen),
+          now,
+          serve,
+          projected,
+          socket.assigns.scale
+        ),
       cooking: Enum.filter(lives, &(&1.phase == :cooking)),
       resting: Enum.filter(lives, &(&1.phase == :resting)),
       ovens: oven_strip(kitchen, lives, oven_events, meal.oven_marks)
@@ -212,6 +224,12 @@ defmodule CookingSchedulerWeb.CookLive do
     {:noreply, push_navigate(socket, to: ~p"/meals/#{socket.assigns.meal.id}/summary")}
   end
 
+  def handle_event("set_scale", %{"scale" => scale}, socket) when scale in @scale_keys do
+    {:noreply, socket |> assign(:scale, scale) |> derive(socket.assigns.now)}
+  end
+
+  def handle_event("set_scale", _params, socket), do: {:noreply, socket}
+
   def handle_event("reset", _params, socket) do
     :ok = Meals.reset_cooking(socket.assigns.meal)
     {:noreply, load(socket)}
@@ -219,8 +237,9 @@ defmodule CookingSchedulerWeb.CookLive do
 
   # ---- overview timeline ----------------------------------------------------
 
-  # One row per dish on a shared time axis: prep, time on the heat, then rest.
-  defp overview(lives, now, serve, projected) do
+  # A block per appliance, named and ordered as in the plan's Kitchen load (ADR 0036), with a
+  # lane per dish on a shared time axis: prep, time on the heat, then rest.
+  defp overview(lives, load, now, serve, projected, scale) do
     lives = Enum.reject(lives, &(&1.phase == :unscheduled))
 
     starts =
@@ -231,11 +250,19 @@ defmodule CookingSchedulerWeb.CookLive do
     # One serve line per course (ADR 0018).
     serves = lives |> Enum.map(& &1.entry.serve_at) |> Enum.uniq() |> Enum.sort()
 
-    t0 = Enum.min([now | starts])
-    t1 = Enum.max([serve, projected, now + 30 | serves])
+    first = Enum.min([now | starts])
+    last = Enum.max([serve, projected, now + 30 | serves])
+    {t0, t1} = window(scale, now, first, last)
     span = max(t1 - t0, 1)
     pct = fn m -> Float.round((m - t0) / span * 100, 2) end
-    seg = fn from, to -> %{left: pct.(from), width: max(pct.(to) - pct.(from), 0.6)} end
+
+    # Cut to the window; nil when none of it shows.
+    seg = fn from, to ->
+      if to > t0 and from < t1 do
+        left = pct.(max(from, t0))
+        %{left: left, width: max(pct.(min(to, t1)) - left, 0.6)}
+      end
+    end
 
     rows =
       for l <- lives do
@@ -260,34 +287,72 @@ defmodule CookingSchedulerWeb.CookLive do
         }
       end
 
-    groups =
-      rows
-      |> Enum.group_by(&group_key(&1.resource))
-      |> Enum.map(fn {key, rows} ->
-        resource = hd(rows).resource
+    placed =
+      for block <- load,
+          ids = Enum.map(block.appliances, & &1.id),
+          mine = Enum.filter(rows, &(&1.resource && &1.resource.id in ids)),
+          mine != [],
+          do: %{
+            id: block.id,
+            name: block.name,
+            kind: block.kind,
+            status: group_status(block.kind, mine),
+            rows: Enum.filter(mine, &shown?/1)
+          }
 
-        %{
-          id: (key && "#{elem(key, 0)}-#{slug(elem(key, 1))}") || "none",
-          resource: resource,
-          name: group_name(resource),
-          rows: rows
-        }
-      end)
-      |> Enum.sort_by(&group_order/1)
+    unplaced =
+      case Enum.filter(rows, &is_nil(&1.resource)) do
+        [] ->
+          []
+
+        mine ->
+          [
+            %{
+              id: "none",
+              name: "No appliance",
+              kind: :none,
+              status: group_status(:none, mine),
+              rows: Enum.filter(mine, &shown?/1)
+            }
+          ]
+      end
+
+    groups = Enum.reject(placed ++ unplaced, &(&1.rows == []))
+    step = tick_step(span)
 
     ticks =
-      for m <- (div(t0 + 59, 60) * 60)..t1//60, do: %{at: m, left: pct.(m)}
+      for m <- (div(t0 + step - 1, step) * step)..t1//step, do: %{at: m, left: pct.(m)}
 
     %{
       groups: groups,
       rows: rows,
       ticks: ticks,
+      hidden: Enum.count(rows, &(not shown?(&1))),
       now: pct.(now),
-      serve: pct.(serve),
-      serves: for(at <- serves, do: %{at: at, left: pct.(at), label: course_label(at, serve)}),
-      projected: pct.(projected)
+      serves:
+        for(
+          at <- serves,
+          at >= t0 and at <= t1,
+          do: %{at: at, left: pct.(at), label: course_label(at, serve)}
+        )
     }
   end
+
+  # The stretch of time on the graph. The zoomed ones follow the clock, with a little of the
+  # past kept so what has just happened doesn't vanish.
+  defp window("all", _now, first, last), do: {first, last}
+  defp window("rest", now, first, last), do: {max(first, now - 10), last}
+  defp window("2h", now, first, last), do: {max(first, now - 10), min(last, now + 120)}
+  defp window("1h", now, first, last), do: {max(first, now - 5), min(last, now + 60)}
+
+  # Minutes between gridlines.
+  defp tick_step(span) when span <= 90, do: 10
+  defp tick_step(span) when span <= 180, do: 15
+  defp tick_step(span) when span <= 300, do: 30
+  defp tick_step(_span), do: 60
+
+  defp shown?(row), do: segments(row) != []
+  defp segments(row), do: Enum.filter([row.prep, row.cook, row.rest], & &1)
 
   # Prep that happens on the day: just before cooking, or ahead-of-time prep never ticked off.
   defp prep_today?(d), do: d.prep_minutes > 0 and (d.prep_day == :before_cooking or not d.prepped)
@@ -295,30 +360,23 @@ defmodule CookingSchedulerWeb.CookLive do
   defp course_label(at, serve) when at == serve, do: "serve"
   defp course_label(at, serve), do: MealDish.course(at - serve) |> String.downcase()
 
-  # Hobs group by size ("Medium rings"); everything else by its own name.
-  defp group_key(nil), do: nil
-  defp group_key(%{kind: :ring, size: size}) when not is_nil(size), do: {:ring, size}
-  defp group_key(%{kind: kind, name: name}), do: {kind, name}
-
-  defp group_name(nil), do: "No appliance"
-
-  defp group_name(%{kind: :ring, size: size}) when not is_nil(size),
-    do: "#{size |> to_string() |> String.capitalize()} rings"
-
-  defp group_name(%{name: name}), do: name
-
-  defp slug(name) when is_atom(name), do: Atom.to_string(name)
-  defp slug(name), do: name |> String.downcase() |> String.replace(~r/[^a-z0-9]+/, "-")
-
   defp group_icon(%{kind: :oven}), do: "hero-fire"
   defp group_icon(%{kind: :ring}), do: "hero-stop-circle"
-  defp group_icon(%{kind: :other}), do: "hero-bolt"
-  defp group_icon(_), do: "hero-question-mark-circle"
+  defp group_icon(_), do: "hero-bolt"
 
-  defp group_order(%{resource: nil}), do: {3, "", 0}
+  # What the appliance is doing, under its name.
+  defp group_status(kind, rows) do
+    on = Enum.count(rows, &(&1.phase == :cooking))
 
-  defp group_order(%{resource: r}),
-    do: {Enum.find_index(~w(oven ring other)a, &(&1 == r.kind)), group_name(r), 0}
+    next =
+      for(%{phase: :waiting, times: t} <- rows, do: elem(t.cook, 0)) |> Enum.min(fn -> nil end)
+
+    cond do
+      on > 0 -> "#{on} #{if kind == :oven, do: "in", else: "on"} now"
+      next -> "Next at #{Duration.clock(Integer.mod(next, 1440))}"
+      true -> "All done"
+    end
+  end
 
   defp clock_range({from, to}),
     do: "#{Duration.clock(Integer.mod(from, 1440))} – #{Duration.clock(Integer.mod(to, 1440))}"
@@ -331,7 +389,8 @@ defmodule CookingSchedulerWeb.CookLive do
 
   # Anchors the tooltip to the cook bar, flipping to its edge near the ends of the strip so it
   # stays on screen. Positions are percentages of the row.
-  defp tip_style(%{cook: %{left: l, width: w}}) do
+  defp tip_style(row) do
+    %{left: l, width: w} = row.cook || hd(segments(row))
     mid = l + w / 2
 
     cond do
@@ -341,8 +400,32 @@ defmodule CookingSchedulerWeb.CookLive do
     end
   end
 
-  defp cook_bar_class(:waiting), do: "bg-primary/35"
-  defp cook_bar_class(_), do: "bg-primary"
+  defp bar_state(:waiting), do: :planned
+  defp bar_state(:cooking), do: :active
+  defp bar_state(_), do: :done
+
+  # The dish's name goes in its bar when there's room, or else beside it on the emptier side.
+  defp name_place(row) do
+    segments = segments(row)
+    before = hd(segments).left
+    tail = List.last(segments)
+    room = max(100 - tail.left - tail.width, 0)
+    cook = if row.cook, do: row.cook.width, else: 0
+
+    cond do
+      cook >= 30 or (cook > 0 and cook >= max(before, room)) -> :inside
+      # No space either side, so it goes over the prep or rest.
+      max(before, room) < 15 -> {:beside, "left: #{before}%; max-width: #{100 - before}%"}
+      before >= room -> {:beside, "right: #{100 - before}%; max-width: #{before}%"}
+      true -> {:beside, "left: #{100 - room}%; max-width: #{room}%"}
+    end
+  end
+
+  # Starts a name after the now line when the line would cut through it near the bar's start.
+  defp past_now(%{left: l, width: w}, now) when now >= l and now - l < w * 0.5,
+    do: "padding-left: calc(#{Float.round((now - l) / w * 100, 2)}% + 0.375rem)"
+
+  defp past_now(_cook, _now), do: nil
 
   defp seg_style(%{left: l, width: w}), do: "left: #{l}%; width: #{w}%"
 
@@ -416,7 +499,7 @@ defmodule CookingSchedulerWeb.CookLive do
     <li
       id={"task-#{@dish.id}-#{@task.kind}"}
       class={[
-        "pop-in flex items-center gap-3 rounded-xl border px-3 py-2.5 transition",
+        "pop-in flex items-center gap-3 rounded-xl border px-3 py-2.5 transition md:max-xl:flex-wrap md:max-xl:gap-y-2",
         state_class(@task.state)
       ]}
     >
@@ -434,8 +517,9 @@ defmodule CookingSchedulerWeb.CookLive do
       <div class="min-w-0 flex-1">
         <div class="font-semibold leading-snug">{verb(@task)}</div>
         <div class="mt-1 flex flex-wrap items-center gap-1">
-          <span :if={@task.event} class="badge badge-ghost badge-sm">
-            <.icon name="hero-fire-micro" class="size-3" /> for {@dish.name}
+          <span :if={@task.event} class="badge badge-ghost badge-sm max-w-full">
+            <.icon name="hero-fire-micro" class="size-3 shrink-0" />
+            <span class="truncate">for {@dish.name}</span>
           </span>
           <span
             :if={@task.kind == :start and temp_label(@dish)}
@@ -446,7 +530,7 @@ defmodule CookingSchedulerWeb.CookLive do
           <span
             :if={@task.kind == :out and MealDish.done_temp_text(@dish)}
             id={"done-temp-#{@dish.id}"}
-            class="badge badge-accent badge-soft badge-sm"
+            class="badge badge-info badge-soft badge-sm"
             title="Check with a probe in the thickest part"
           >
             <.icon name="hero-beaker-micro" class="size-3" /> {MealDish.done_temp_text(@dish)}
@@ -486,7 +570,7 @@ defmodule CookingSchedulerWeb.CookLive do
 
       <button
         class={[
-          "btn btn-sm shrink-0 rounded-full px-4",
+          "btn btn-sm shrink-0 rounded-full px-4 md:max-xl:w-full",
           (@task.state in [:overdue, :now] && "btn-primary") || "btn-soft"
         ]}
         phx-click="complete"
@@ -520,7 +604,7 @@ defmodule CookingSchedulerWeb.CookLive do
         id={"cooking-done-temp-#{@dish.id}"}
         class="mt-2 flex items-center gap-1 text-xs text-base-content/70"
       >
-        <.icon name="hero-beaker-micro" class="size-3.5 text-accent" />
+        <.icon name="hero-beaker-micro" class="size-3.5 text-info" />
         Done at {MealDish.done_temp_text(@dish)}
       </p>
       <div class="mt-2 flex items-baseline justify-between text-sm">
@@ -560,8 +644,11 @@ defmodule CookingSchedulerWeb.CookLive do
   end
 
   attr :overview, :map, required: true
+  attr :scale, :string, required: true
 
   defp overview_panel(assigns) do
+    assigns = assign(assigns, :scales, @scales)
+
     ~H"""
     <section
       id="overview"
@@ -569,12 +656,58 @@ defmodule CookingSchedulerWeb.CookLive do
       aria-label="Whole meal timeline"
     >
       <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <h2 class="text-sm font-semibold uppercase tracking-wider text-base-content/50">
-          The whole meal
-        </h2>
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h2 class="text-sm font-semibold">The whole meal</h2>
+          <div
+            id="overview-scale"
+            phx-hook=".OverviewScale"
+            role="group"
+            aria-label="Time shown"
+            class="inline-flex rounded-full bg-base-200 p-0.5"
+          >
+            <button
+              :for={{key, label} <- @scales}
+              id={"overview-scale-#{key}"}
+              type="button"
+              phx-click="set_scale"
+              phx-value-scale={key}
+              data-scale={key}
+              aria-pressed={to_string(@scale == key)}
+              class={[
+                "cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium transition",
+                (@scale == key && "bg-primary text-primary-content shadow-sm") ||
+                  "text-base-content/70 hover:bg-base-content/10 hover:text-base-content"
+              ]}
+            >
+              {label}
+            </button>
+          </div>
+          <%!-- Remembers the choice on this device. --%>
+          <script :type={Phoenix.LiveView.ColocatedHook} name=".OverviewScale">
+            const KEY = "cook:scale"
+            export default {
+              mounted() {
+                this.el.addEventListener("click", e => {
+                  const button = e.target.closest("[data-scale]")
+                  if(button) try { localStorage.setItem(KEY, button.dataset.scale) } catch(_e) {}
+                })
+                this.restore()
+              },
+              reconnected() { this.restore() },
+              restore() {
+                let scale = null
+                try { scale = localStorage.getItem(KEY) } catch(_e) {}
+                if(scale && scale !== "all") this.pushEvent("set_scale", {scale})
+              }
+            }
+          </script>
+        </div>
         <div class="flex flex-wrap items-center gap-3 text-xs text-base-content/60">
           <span class="inline-flex items-center gap-1">
             <span class="size-2.5 rounded-sm bg-base-content/25"></span> Prep
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <span class="size-2.5 rounded-sm border border-primary/40 bg-primary/15"></span> To cook
           </span>
           <span class="inline-flex items-center gap-1">
             <span class="size-2.5 rounded-sm bg-primary"></span> Cooking
@@ -585,79 +718,103 @@ defmodule CookingSchedulerWeb.CookLive do
         </div>
       </div>
 
-      <div class="flex">
-        <div class="w-24 shrink-0 sm:w-40">
-          <div class="h-5"></div>
-          <%= for g <- @overview.groups do %>
-            <div
-              id={"overview-group-label-#{g.id}"}
-              class="mt-2 flex h-8 items-center gap-1.5 rounded-l-lg bg-base-200 pl-2 pr-3 text-xs font-bold uppercase tracking-wider text-base-content/80"
-            >
-              <.icon name={group_icon(g.resource)} class="size-4 shrink-0 text-primary" />
-              <span class="truncate">{g.name}</span>
-              <span class="ml-auto font-medium normal-case tracking-normal text-base-content/50">
-                {length(g.rows)}
-              </span>
-            </div>
-            <div
-              :for={r <- g.rows}
-              id={"overview-label-#{r.id}"}
-              class={[
-                "ml-2.5 flex h-7 items-center truncate border-l-2 border-primary/30 pl-3 pr-3 text-sm",
-                (r.phase == :ready && "text-base-content/40") || "font-medium"
-              ]}
-              title={r.name}
-            >
-              <span class="truncate">{r.name}</span>
-            </div>
-          <% end %>
+      <div class="grid grid-cols-[minmax(6rem,9rem)_1fr] items-center gap-x-3 gap-y-2">
+        <div></div>
+        <div class="relative h-9 text-[10px] tabular-nums text-base-content/50">
+          <span
+            :for={{t, i} <- Enum.with_index(@overview.ticks)}
+            class={[
+              "absolute bottom-0 -translate-x-1/2",
+              length(@overview.ticks) > 4 && rem(i, 3) != 0 && "hidden lg:inline"
+            ]}
+            style={"left: #{t.left}%"}
+          >
+            {Duration.clock(Integer.mod(t.at, 1440))}
+          </span>
+          <span
+            :for={c <- @overview.serves}
+            id={"overview-serve-#{c.at}"}
+            class="absolute top-0 -translate-x-1/2 whitespace-nowrap rounded bg-secondary px-1 text-[10px] font-bold leading-4 text-secondary-content"
+            style={"left: #{c.left}%"}
+          >
+            {c.label}
+          </span>
+          <span
+            id="overview-now"
+            class="absolute top-0 -translate-x-1/2 rounded bg-error px-1 text-[10px] font-bold leading-4 text-error-content"
+            style={"left: #{@overview.now}%"}
+          >
+            now
+          </span>
         </div>
 
-        <div class="relative min-w-0 flex-1">
-          <div class="relative h-5 text-[11px] tabular-nums text-base-content/50">
+        <%= for g <- @overview.groups do %>
+          <div id={"overview-group-label-#{g.id}"} class="min-w-0">
+            <div class="truncate text-sm font-medium" title={g.name}>{g.name}</div>
+            <div class="text-xs text-base-content/60">{g.status}</div>
+          </div>
+          <div id={"overview-group-#{g.id}"} class="relative rounded-lg bg-base-200 py-1">
             <span
               :for={t <- @overview.ticks}
-              class="absolute -translate-x-1/2"
+              class="pointer-events-none absolute inset-y-0 w-px bg-base-300"
               style={"left: #{t.left}%"}
-            >
-              {Duration.clock(t.at)}
-            </span>
-          </div>
-
-          <span
-            :for={t <- @overview.ticks}
-            class="pointer-events-none absolute bottom-0 top-5 w-px bg-base-300/60"
-            style={"left: #{t.left}%"}
-          ></span>
-
-          <%= for g <- @overview.groups do %>
-            <div class="mt-2 h-8 rounded-r-lg bg-base-200"></div>
+            ></span>
+            <%!-- These reach over the gaps so each reads as one line down the graph. --%>
+            <span
+              :for={c <- @overview.serves}
+              class="pointer-events-none absolute -inset-y-1 z-[5] w-0.5 -translate-x-1/2 bg-secondary"
+              style={"left: #{c.left}%"}
+            ></span>
+            <span
+              class="pointer-events-none absolute -inset-y-1 z-[5] w-0.5 -translate-x-1/2 bg-error"
+              style={"left: #{@overview.now}%"}
+            ></span>
             <div
               :for={r <- g.rows}
               id={"overview-row-#{r.id}"}
               tabindex="0"
-              class="group relative h-7 border-t border-base-200 outline-none hover:z-20 focus:z-20"
+              aria-label={r.name}
+              class="group relative h-8 outline-none hover:z-20 focus:z-20"
             >
               <span
                 :if={r.prep}
                 class={[
-                  "absolute top-2 h-3 rounded-sm",
+                  "absolute inset-y-2.5 rounded-sm",
                   (r.prepped && "bg-success/60") || "bg-base-content/25"
                 ]}
                 style={seg_style(r.prep)}
               ></span>
-              <span
-                class={[
-                  "absolute top-1 h-5 rounded-md transition group-hover:brightness-95 group-focus:brightness-95",
-                  cook_bar_class(r.phase)
-                ]}
-                style={seg_style(r.cook)}
-              ></span>
+              <div :if={r.cook} class="absolute inset-y-0 p-px" style={seg_style(r.cook)}>
+                <div class={[
+                  "flex h-full items-center overflow-hidden rounded-md border text-xs font-medium shadow-sm transition duration-150 group-hover:-translate-y-px group-hover:shadow-md group-focus:ring-2 group-focus:ring-primary/40",
+                  GraphComponents.bar_tone(g.kind, bar_state(r.phase))
+                ]}>
+                  <span
+                    :if={name_place(r) == :inside}
+                    class="truncate px-1.5"
+                    style={past_now(r.cook, @overview.now)}
+                  >
+                    {r.name}
+                  </span>
+                </div>
+              </div>
               <span
                 :if={r.rest}
-                class="absolute top-2 h-3 rounded-sm bg-secondary/50"
+                class="absolute inset-y-2.5 rounded-sm bg-secondary/50"
                 style={seg_style(r.rest)}
               ></span>
+              <div
+                :if={name_place(r) != :inside}
+                class="absolute inset-y-0 z-10 flex items-center px-1"
+                style={elem(name_place(r), 1)}
+              >
+                <span class={[
+                  "truncate rounded bg-base-200 px-1 text-xs font-medium",
+                  r.phase == :ready && "text-base-content/60"
+                ]}>
+                  {r.name}
+                </span>
+              </div>
               <div
                 id={"overview-tip-#{r.id}"}
                 role="tooltip"
@@ -689,29 +846,13 @@ defmodule CookingSchedulerWeb.CookLive do
                 </div>
               </div>
             </div>
-          <% end %>
-
-          <span
-            :for={c <- @overview.serves}
-            id={"overview-serve-#{c.at}"}
-            class="pointer-events-none absolute bottom-0 top-0 w-0.5 bg-secondary"
-            style={"left: #{c.left}%"}
-          >
-            <span class="absolute -top-0.5 left-1/2 -translate-x-1/2 rounded bg-secondary px-1 text-[10px] font-bold leading-4 text-secondary-content">
-              {c.label}
-            </span>
-          </span>
-          <span
-            id="overview-now"
-            class="pointer-events-none absolute bottom-0 top-0 w-0.5 bg-error"
-            style={"left: #{@overview.now}%"}
-          >
-            <span class="absolute -top-0.5 left-1/2 -translate-x-1/2 rounded bg-error px-1 text-[10px] font-bold leading-4 text-error-content">
-              now
-            </span>
-          </span>
-        </div>
+          </div>
+        <% end %>
       </div>
+
+      <p :if={@overview.hidden > 0} id="overview-hidden" class="mt-3 text-xs text-base-content/60">
+        {if @overview.hidden == 1, do: "1 dish is", else: "#{@overview.hidden} dishes are"} outside this time.
+      </p>
     </section>
     """
   end
@@ -720,15 +861,15 @@ defmodule CookingSchedulerWeb.CookLive do
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash}>
-      <div class="pop-in flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-2xl bg-gradient-to-br from-primary via-primary to-secondary px-4 py-3 text-primary-content shadow-lg shadow-primary/20">
+      <div class="pop-in flex flex-wrap items-center justify-between gap-x-6 gap-y-2 rounded-2xl hero-panel px-4 py-3">
         <div class="flex items-baseline gap-2">
-          <span class="text-xs font-medium uppercase tracking-wider text-primary-content/70">Now</span>
+          <span class="text-xs font-medium uppercase tracking-wider text-primary-content/90">Now</span>
           <span id="clock" class="text-3xl font-extrabold tabular-nums leading-none">
             {Duration.clock(@now)}<span
               id="clock-seconds"
               phx-hook=".ClockSeconds"
               phx-update="ignore"
-              class="text-xl font-bold text-primary-content/70"
+              class="text-xl font-bold text-primary-content/90"
             >:00</span>
           </span>
           <script :type={Phoenix.LiveView.ColocatedHook} name=".ClockSeconds">
@@ -748,17 +889,17 @@ defmodule CookingSchedulerWeb.CookLive do
         </div>
 
         <div :if={@next_task} id="next-action" class="flex items-baseline gap-2">
-          <span class="text-xs font-medium uppercase tracking-wider text-primary-content/70">
+          <span class="text-xs font-medium uppercase tracking-wider text-primary-content/90">
             Next
           </span>
           <span id="next-action-time" class="text-2xl font-extrabold tabular-nums leading-none">
             {if @next_task.at <= @now, do: "now", else: Duration.format(@next_task.at - @now)}
           </span>
-          <span class="max-w-48 truncate text-sm text-primary-content/80">{verb(@next_task)}</span>
+          <span class="max-w-48 truncate text-sm text-primary-content/90">{verb(@next_task)}</span>
         </div>
 
         <div class="flex items-center gap-2">
-          <span class="text-xs font-medium uppercase tracking-wider text-primary-content/70">
+          <span class="text-xs font-medium uppercase tracking-wider text-primary-content/90">
             Dinner
           </span>
           <button
@@ -778,7 +919,7 @@ defmodule CookingSchedulerWeb.CookLive do
           >
             <.icon name="hero-plus-micro" class="size-3.5" />
           </button>
-          <span class="text-sm text-primary-content/80">
+          <span class="text-sm text-primary-content/90">
             {if @serve > @now, do: "in #{Duration.format(@serve - @now)}", else: "now!"}
           </span>
         </div>
@@ -955,9 +1096,9 @@ defmodule CookingSchedulerWeb.CookLive do
 
       <div
         :if={Enum.any?(@lives, &(&1.phase != :unscheduled))}
-        class="mt-6 grid items-start gap-6 xl:grid-cols-[26rem_minmax(0,1fr)]"
+        class="mt-6 grid items-start gap-6 md:grid-cols-[19rem_minmax(0,1fr)] lg:grid-cols-[22rem_minmax(0,1fr)] xl:grid-cols-[26rem_minmax(0,1fr)]"
       >
-        <div class="space-y-6 xl:sticky xl:top-4 xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto xl:pr-1">
+        <div class="space-y-6 md:sticky md:top-20 md:max-h-[calc(100vh-6rem)] md:overflow-y-auto md:pr-1">
           <section :if={@cooking != []}>
             <h2 class="mb-3 text-sm font-semibold uppercase tracking-wider text-base-content/50">
               In progress
@@ -1066,7 +1207,7 @@ defmodule CookingSchedulerWeb.CookLive do
           </div>
         </div>
 
-        <.overview_panel :if={@overview.rows != []} overview={@overview} />
+        <.overview_panel :if={@overview.rows != []} overview={@overview} scale={@scale} />
       </div>
     </Layouts.app>
     """

@@ -46,7 +46,7 @@ defmodule CookingSchedulerWeb.Layouts do
       <header class="sticky top-3 z-30 mx-auto max-w-[96rem] px-3 sm:px-6">
         <div class="glass flex items-center justify-between rounded-full py-2 pl-2.5 pr-3">
           <a href="/" class="flex items-center gap-2.5">
-            <span class="grid size-9 place-items-center rounded-full bg-gradient-to-br from-primary to-accent text-primary-content shadow-md shadow-primary/30">
+            <span class="grid size-9 place-items-center rounded-full tile-primary shadow-md shadow-primary/30">
               <.icon name="hero-fire-solid" class="size-5" />
             </span>
             <span class="text-base font-semibold tracking-tight">Cooking Scheduler</span>

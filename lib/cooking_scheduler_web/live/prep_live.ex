@@ -262,7 +262,7 @@ defmodule CookingSchedulerWeb.PrepLive do
                       "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium",
                       MapSet.member?(@bought, di.ingredient.id) && "bg-success/15 text-success",
                       !MapSet.member?(@bought, di.ingredient.id) &&
-                        "bg-warning/20 text-warning-content"
+                        "bg-warning/15 text-warning"
                     ]}
                   >
                     <.icon

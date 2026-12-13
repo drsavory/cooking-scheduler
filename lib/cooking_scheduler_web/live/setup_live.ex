@@ -114,9 +114,9 @@ defmodule CookingSchedulerWeb.SetupLive do
     ~H"""
     <span class={[
       "grid size-11 shrink-0 place-items-center rounded-2xl",
-      @kind == :oven && "bg-gradient-to-br from-primary/20 to-accent/30 text-primary",
-      @kind == :ring && "bg-gradient-to-br from-secondary/20 to-secondary/5 text-secondary",
-      @kind == :other && "bg-gradient-to-br from-accent/40 to-accent/10 text-accent-content"
+      @kind == :oven && "bg-primary/15 text-primary",
+      @kind == :ring && "bg-info/15 text-info",
+      @kind == :other && "bg-warning/15 text-warning"
     ]}>
       <.icon name={kind_icon(@kind)} class="size-6" />
     </span>
@@ -252,7 +252,7 @@ defmodule CookingSchedulerWeb.SetupLive do
         <span class="badge badge-primary badge-soft mb-3 gap-1.5">
           <.icon name="hero-sparkles" class="size-3.5" /> Let's get cooking
         </span>
-        <h1 class="bg-gradient-to-r from-primary to-secondary bg-clip-text text-4xl font-extrabold tracking-tight text-transparent sm:text-5xl">
+        <h1 class="text-4xl font-extrabold tracking-tight sm:text-5xl">
           Set up your kitchen
         </h1>
         <p class="mt-2 max-w-md text-base-content/60">
@@ -388,7 +388,7 @@ defmodule CookingSchedulerWeb.SetupLive do
           :if={@appliances != []}
           id="finished"
           navigate={~p"/"}
-          class="btn btn-primary btn-lg group rounded-full border-0 bg-gradient-to-r from-primary to-secondary px-8 shadow-lg shadow-primary/30 transition hover:scale-[1.03] hover:shadow-xl"
+          class="btn btn-primary btn-lg group rounded-full border-0 px-8 shadow-lg shadow-primary/20 transition hover:scale-[1.03] hover:shadow-xl"
         >
           Finished
           <.icon name="hero-arrow-right" class="size-5 transition group-hover:translate-x-1" />

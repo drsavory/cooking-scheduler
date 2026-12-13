@@ -7,7 +7,8 @@ defmodule CookingSchedulerWeb.PhotoGallery do
 
   Every DOM id inside is prefixed with `id`. Tapping a photo sends `view_photo` (with the
   photo's id) to the page, which opens its viewer; after an upload or delete the page gets
-  `:photos_changed`. `compact` makes a tighter grid for a dish card.
+  `:photos_changed`. `compact` makes a tighter grid for a dish card; `button` shows only an
+  "Add photos" button (with upload progress), for when the page shows the photos itself.
   """
   use CookingSchedulerWeb, :live_component
 
@@ -19,6 +20,7 @@ defmodule CookingSchedulerWeb.PhotoGallery do
      socket
      |> assign(:error, nil)
      |> assign(:compact, false)
+     |> assign(:button, false)
      |> allow_upload(:photo,
        accept: Photos.accepted_extensions(),
        max_entries: 6,
@@ -86,6 +88,36 @@ defmodule CookingSchedulerWeb.PhotoGallery do
   defp error_text(_), do: "couldn't upload"
 
   @impl true
+  def render(%{button: true} = assigns) do
+    assigns = assign(assigns, :enabled, Storage.enabled?())
+
+    ~H"""
+    <div id={@id} class={["flex flex-wrap items-center justify-end gap-2", !@enabled && "hidden"]}>
+      <span
+        :for={entry <- @uploads.photo.entries}
+        id={"#{@id}-uploading-#{entry.ref}"}
+        class="relative size-9 overflow-hidden rounded-lg bg-base-content/5"
+      >
+        <.live_img_preview entry={entry} class="size-full object-cover opacity-50" />
+        <span class="absolute inset-x-1 bottom-1 h-1 overflow-hidden rounded-full bg-base-content/20">
+          <span class="block h-full bg-primary transition-all" style={"width: #{entry.progress}%"}></span>
+        </span>
+      </span>
+      <.form for={%{}} id={"#{@id}-form"} phx-change="validate" phx-target={@myself}>
+        <label
+          for={@uploads.photo.ref}
+          id={"#{@id}-add"}
+          class="btn btn-sm btn-glass cursor-pointer rounded-full"
+        >
+          <.icon name="hero-camera-micro" class="size-4" /> Add photos
+        </label>
+        <.live_file_input upload={@uploads.photo} class="sr-only" />
+      </.form>
+      <p :if={@error} id={"#{@id}-error"} class="w-full text-right text-sm text-error">{@error}</p>
+    </div>
+    """
+  end
+
   def render(assigns) do
     assigns = assign(assigns, :enabled, Storage.enabled?())
 

@@ -60,13 +60,17 @@ defmodule CookingSchedulerWeb.SummaryLiveTest do
     upload(lv, "meal-photos", "table.png", @png)
 
     assert [photo] = Photos.list_photos(meal)
-    assert has_element?(lv, "#meal-photos-photo-#{photo.id} img")
-    assert has_element?(lv, "#meal-photos-delete-#{photo.id}")
+    assert has_element?(lv, "#summary-mosaic-0 img[src='/photos/#{photo.id}']")
+    refute has_element?(lv, "#no-photos")
 
-    lv |> with_target("#meal-photos") |> render_hook("delete", %{id: photo.id})
+    # Deleting happens in the viewer, after the in-app confirm.
+    lv |> element("#summary-mosaic-0") |> render_click()
+    confirm_dialog(lv, "photo-viewer-delete")
 
     assert Photos.list_photos(meal) == []
-    refute has_element?(lv, "#meal-photos-photo-#{photo.id}")
+    refute has_element?(lv, "#photo-viewer")
+    refute has_element?(lv, "#summary-mosaic")
+    assert has_element?(lv, "#no-photos")
   end
 
   test "uploads a photo of a dish", %{conn: conn, meal: meal, done: done} do
@@ -160,9 +164,14 @@ defmodule CookingSchedulerWeb.SummaryLiveTest do
     lv |> element("#photo-viewer-close") |> render_click()
     refute has_element?(lv, "#photo-viewer")
 
-    # Tapping a photo in a dish's gallery opens the viewer on it.
+    # Tapping a photo in a dish's gallery opens the viewer on it; deleting it there also
+    # takes it off the dish's card.
     lv |> element("#dish-photos-#{done.id}-view-#{turkey.id}") |> render_click()
     assert has_element?(lv, "#photo-viewer-count", "2 / 2")
+    confirm_dialog(lv, "photo-viewer-delete")
+    assert Photos.list_photos(done) == []
+    refute has_element?(lv, "#dish-photos-#{done.id}-view-#{turkey.id}")
+    assert has_element?(lv, "#photo-viewer-photo-#{table.id}")
   end
 
   test "each dish card shows its timing against the plan and its result", %{

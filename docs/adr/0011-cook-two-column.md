@@ -14,3 +14,8 @@ hobs) share one group header; each dish keeps its own row.
 "Take out" / "off the heat" is no longer a task in Up next. Each In progress card has its own
 button for it (`#out-<dish id>`), so Up next only lists prep and put-in steps. The "Next" time
 in the header bar counts down to the next prep or put-in, or to a cooking dish's out time.
+
+## Amendment (2026-12-13): side by side from tablet width
+
+The two columns now start at `md` (768px) instead of `xl`, with the actions column narrower on
+smaller windows. Only phones stack. The sticky column stops below the header, not under it.
