@@ -108,15 +108,28 @@ if config_env() == :prod do
     secret_key_base: secret_key_base
 
   # Photos go to a Tigris bucket, created with `fly storage create`, which sets these
-  # secrets (the bucket as BUCKET_NAME). Without a bucket, uploads are off.
-  if bucket = System.get_env("BUCKET_NAME") do
-    config :cooking_scheduler, CookingScheduler.Storage, adapter: CookingScheduler.Storage.Tigris
+  # secrets (the bucket as BUCKET_NAME), or to the folder PHOTO_DIR, which the Docker image
+  # sets. With neither, uploads are off.
+  bucket = System.get_env("BUCKET_NAME")
+  photo_dir = System.get_env("PHOTO_DIR")
 
-    config :cooking_scheduler, CookingScheduler.Storage.Tigris,
-      bucket: bucket,
-      host: System.get_env("TIGRIS_HOST") || "fly.storage.tigris.dev",
-      access_key_id: System.fetch_env!("AWS_ACCESS_KEY_ID"),
-      secret_access_key: System.fetch_env!("AWS_SECRET_ACCESS_KEY")
+  cond do
+    bucket ->
+      config :cooking_scheduler, CookingScheduler.Storage,
+        adapter: CookingScheduler.Storage.Tigris
+
+      config :cooking_scheduler, CookingScheduler.Storage.Tigris,
+        bucket: bucket,
+        host: System.get_env("TIGRIS_HOST") || "fly.storage.tigris.dev",
+        access_key_id: System.fetch_env!("AWS_ACCESS_KEY_ID"),
+        secret_access_key: System.fetch_env!("AWS_SECRET_ACCESS_KEY")
+
+    photo_dir ->
+      config :cooking_scheduler, CookingScheduler.Storage, adapter: CookingScheduler.Storage.Local
+      config :cooking_scheduler, CookingScheduler.Storage.Local, root: photo_dir
+
+    true ->
+      :ok
   end
 
   # ## SSL Support

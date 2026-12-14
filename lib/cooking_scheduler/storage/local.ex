@@ -1,7 +1,7 @@
 defmodule CookingScheduler.Storage.Local do
   @moduledoc """
   Keeps files on disk (under `:root`, default `tmp/storage`), so uploads work in development
-  and tests without a bucket. Not for production.
+  and tests without a bucket, and on a home server, where `PHOTO_DIR` sets the root (ADR 0040).
   """
   @behaviour CookingScheduler.Storage
 

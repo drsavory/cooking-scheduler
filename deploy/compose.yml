@@ -1,0 +1,18 @@
+# Runs the app on the home server. Copy this file and .env (from .env.example) to the server.
+name: cooking-scheduler
+
+services:
+  app:
+    # To go back to an earlier build, set IMAGE_TAG in .env, e.g. IMAGE_TAG=v1.0.0
+    image: ghcr.io/drsavory/cooking-scheduler:${IMAGE_TAG:-latest}
+    env_file: .env
+    init: true
+    restart: unless-stopped
+    # Only reachable from the server itself; `tailscale serve` passes HTTPS traffic to it.
+    ports:
+      - "127.0.0.1:4000:4000"
+    volumes:
+      - data:/data
+
+volumes:
+  data:

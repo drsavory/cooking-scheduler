@@ -35,3 +35,5 @@ cooking_scheduler-*.tar
 npm-debug.log
 /assets/node_modules/
 
+# Real settings and secrets for the server; see deploy/.env.example.
+.env

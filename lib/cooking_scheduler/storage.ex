@@ -4,7 +4,8 @@ defmodule CookingScheduler.Storage do
   read back with `get/1` and served by `PhotoController`.
 
   The adapter is set per environment: `Storage.Local` (files on disk) in development and
-  tests, `Storage.Tigris` (Fly's S3-compatible storage) in production when `BUCKET_NAME` is set.
+  tests, and in production when `PHOTO_DIR` is set; `Storage.Tigris` (Fly's S3-compatible
+  storage) in production when `BUCKET_NAME` is set.
   """
 
   @callback put(key :: String.t(), body :: binary(), content_type :: String.t()) ::

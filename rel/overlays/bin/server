@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+cd -P -- "$(dirname -- "$0")"
+# Only one copy of the app ever runs, so it can bring its own database up to date first.
+./migrate
+PHX_SERVER=true exec ./cooking_scheduler start
