@@ -96,16 +96,15 @@ defmodule CookingSchedulerWeb.DishFormLiveTest do
     assert length(Meals.list_dish_ingredients(dish)) == 2
   end
 
-  test "course and prep timing can be chosen for a new dish", %{conn: conn} do
+  test "course can be chosen for a new dish, but not when to prep", %{conn: conn} do
     {:ok, lv, _} = live(conn, ~p"/dishes/new")
+    refute has_element?(lv, "#dish_prep_day")
 
     lv
-    |> form("#dish-form",
-      dish: %{name: "Trifle", temp: "4", serve_offset_minutes: "60", prep_day: "day_before"}
-    )
+    |> form("#dish-form", dish: %{name: "Trifle", temp: "4", serve_offset_minutes: "60"})
     |> render_submit()
 
-    assert [%{serve_offset_minutes: 60, prep_day: :day_before}] = Meals.list_dishes()
+    assert [%{serve_offset_minutes: 60}] = Meals.list_dishes()
   end
 
   test "a dish can be cooked by weight and done at an inside temperature", %{conn: conn} do
@@ -136,5 +135,18 @@ defmodule CookingSchedulerWeb.DishFormLiveTest do
                done_temp_unit: :fahrenheit
              }
            ] = Meals.list_dishes()
+  end
+
+  test "a new dish can have prep and cooking steps", %{conn: conn} do
+    {:ok, lv, _} = live(conn, ~p"/dishes/new")
+    lv |> form("#dish-form", dish: %{method: "ring"}) |> render_change()
+
+    lv
+    |> form("#dish-form",
+      dish: %{name: "Sprouts", ring_size: "small", prep_steps: "Trim", cook_steps: "Boil"}
+    )
+    |> render_submit()
+
+    assert [%{prep_steps: "Trim", cook_steps: "Boil"}] = Meals.list_dishes()
   end
 end

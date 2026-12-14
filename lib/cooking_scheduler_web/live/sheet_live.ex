@@ -76,7 +76,8 @@ defmodule CookingSchedulerWeb.SheetLive do
       at: t.at,
       kind: :prep,
       label: "Prep #{e.dish.name}",
-      detail: "#{Duration.format(e.dish.prep_minutes)}"
+      detail: "#{Duration.format(e.dish.prep_minutes)}",
+      steps: e.dish.prep_steps
     }
 
   defp step(%{kind: :start, entry: e} = t) do
@@ -95,7 +96,8 @@ defmodule CookingSchedulerWeb.SheetLive do
             &(&1 in [nil, ""])
           ),
           " · "
-        )
+        ),
+      steps: e.dish.cook_steps
     }
   end
 
@@ -193,6 +195,11 @@ defmodule CookingSchedulerWeb.SheetLive do
               <td class="py-1.5">
                 <span class="font-medium">{row.label}</span>
                 <span :if={row[:detail]} class="ml-2 text-base-content/60">{row.detail}</span>
+                <p
+                  :if={row[:steps] not in [nil, ""]}
+                  class="sheet-steps mt-0.5 whitespace-pre-line text-base-content/80"
+                  phx-no-format
+                >{row.steps}</p>
               </td>
               <td class="w-8 py-1.5 text-right print:table-cell">
                 <span class="inline-block size-4 rounded border border-base-content/30"></span>

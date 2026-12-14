@@ -252,6 +252,26 @@ defmodule CookingSchedulerWeb.CookLiveTest do
     assert has_element?(lv, "#overview-row-#{turkey.id} .bg-primary")
   end
 
+  test "dishes in progress are apart from up next, soonest out first", %{
+    conn: conn,
+    turkey: turkey
+  } do
+    other = Enum.find(dishes(), &(&1.name =~ "Roast potatoes"))
+    {:ok, _} = Meals.start_cooking(turkey, 300)
+    {:ok, _} = Meals.start_cooking(other, 300)
+    {:ok, lv, _} = live(conn, cook_path())
+
+    ids =
+      lv
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#in-progress > li")
+      |> LazyHTML.attribute("id")
+
+    assert ids == ["cooking-#{other.id}", "cooking-#{turkey.id}"]
+    refute has_element?(lv, "div:has(> section > #tasks) #in-progress")
+  end
+
   describe "time scale" do
     test "starts with the whole meal and zooms to the next hour", %{conn: conn, turkey: turkey} do
       {:ok, lv, _} = live(conn, cook_path())
@@ -375,5 +395,22 @@ defmodule CookingSchedulerWeb.CookLiveTest do
 
     {:ok, lv, _} = live(conn, cook_path())
     assert has_element?(lv, "#cooking-done-temp-#{turkey.id}", "74°C · 165°F inside")
+  end
+
+  test "steps show with the task they're for, then while cooking", %{conn: conn, turkey: turkey} do
+    {:ok, _} =
+      Meals.update_meal_dish(turkey, %{prep_steps: "Butter the skin", cook_steps: "Baste hourly"})
+
+    set_clock(7, 0)
+    {:ok, lv, _} = live(conn, cook_path())
+    assert has_element?(lv, "#steps-#{turkey.id}-prep", "Butter the skin")
+    assert has_element?(lv, "#steps-#{turkey.id}-start", "Baste hourly")
+
+    {:ok, sheet, _} = live(conn, "/meals/#{meal().id}/sheet")
+    assert has_element?(sheet, ".sheet-steps", "Butter the skin")
+    assert has_element?(sheet, ".sheet-steps", "Baste hourly")
+
+    lv |> element("#task-#{turkey.id}-start button") |> render_click()
+    assert has_element?(lv, "#cooking-steps-#{turkey.id}", "Baste hourly")
   end
 end

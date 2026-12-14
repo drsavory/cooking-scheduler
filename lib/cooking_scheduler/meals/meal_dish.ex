@@ -35,6 +35,9 @@ defmodule CookingScheduler.Meals.MealDish do
     field :serve_offset_minutes, :integer, default: 0
     field :prep_day, Ecto.Enum, values: @prep_days, default: :before_cooking
     field :notes, :string
+    # What to do, briefly, one thing per line (ADR 0038).
+    field :prep_steps, :string
+    field :cook_steps, :string
     field :link, :string
     field :ingredients_in, :boolean, default: false
     field :prepped, :boolean, default: false
@@ -100,6 +103,10 @@ defmodule CookingScheduler.Meals.MealDish do
 
   def prep_days, do: @prep_days
 
+  @doc "Whether there's anything to prep: prep time, or prep steps without a time."
+  def prep?(%{prep_minutes: minutes, prep_steps: steps}),
+    do: minutes > 0 or steps not in [nil, ""]
+
   @doc "Prep timings as `{label, value}` pairs for a select."
   def prep_day_options,
     do: [
@@ -134,7 +141,7 @@ defmodule CookingScheduler.Meals.MealDish do
   def oven_units(share), do: Keyword.fetch!(@oven_shares, share || :third)
 
   @fields ~w(name method prep_minutes cook_minutes rest_minutes temp temp_unit ring_size oven_share
-             appliance_id notes link ingredients_in prepped serve_offset_minutes prep_day next_time
+             appliance_id notes prep_steps cook_steps link ingredients_in prepped serve_offset_minutes prep_day next_time
              size_unit minutes_per_size base_minutes size done_temp done_temp_unit)a
 
   def changeset(dish, attrs) do

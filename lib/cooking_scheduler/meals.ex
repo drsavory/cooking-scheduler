@@ -136,7 +136,7 @@ defmodule CookingScheduler.Meals do
   end
 
   @copied ~w(name method ring_size oven_share temp temp_unit prep_minutes cook_minutes
-             rest_minutes appliance_id notes link dish_id serve_offset_minutes prep_day
+             rest_minutes appliance_id notes prep_steps cook_steps link dish_id serve_offset_minutes prep_day
              size_unit minutes_per_size base_minutes size done_temp done_temp_unit)a
 
   @doc """
@@ -154,6 +154,7 @@ defmodule CookingScheduler.Meals do
           :cook_minutes,
           if(opts[:actual_times], do: actual_cook(dish), else: dish.cook_minutes)
         )
+        |> fill_steps(library_dish(dish))
 
       copy = Repo.insert!(struct(MealDish, fields))
       copy_ingredients({:meal_dish, dish.id}, {:meal_dish, copy.id})
@@ -172,7 +173,11 @@ defmodule CookingScheduler.Meals do
 
   @doc "Copies one meal dish (and its ingredients) into another meal, progress cleared."
   def copy_meal_dish(%MealDish{} = dish, %Meal{} = target) do
-    fields = dish |> Map.take(@copied) |> Map.put(:meal_id, target.id)
+    fields =
+      dish
+      |> Map.take(@copied)
+      |> Map.put(:meal_id, target.id)
+      |> fill_steps(library_dish(dish))
 
     with {:ok, copy} <- Repo.insert(struct(MealDish, fields)) do
       copy_ingredients({:meal_dish, dish.id}, {:meal_dish, copy.id})
@@ -180,6 +185,20 @@ defmodule CookingScheduler.Meals do
       {:ok, copy}
     end
   end
+
+  @steps [:prep_steps, :cook_steps]
+
+  # Copies of dishes cooked before the recipe had steps pick them up from the library (ADR 0038).
+  defp fill_steps(fields, nil), do: fields
+
+  defp fill_steps(fields, %Dish{} = library) do
+    Enum.reduce(@steps, fields, fn key, acc ->
+      if acc[key] in [nil, ""], do: Map.put(acc, key, Map.fetch!(library, key)), else: acc
+    end)
+  end
+
+  defp library_dish(%MealDish{dish_id: nil}), do: nil
+  defp library_dish(%MealDish{dish_id: id}), do: Repo.get(Dish, id)
 
   # "Christmas 2025" -> "Christmas 2026"; anything else gets " (copy)".
   defp next_name(name) do
@@ -410,8 +429,33 @@ defmodule CookingScheduler.Meals do
 
   def create_dish(attrs), do: %Dish{} |> Dish.changeset(attrs) |> Repo.insert()
 
-  def update_dish(%Dish{} = dish, attrs),
-    do: dish |> Dish.changeset(attrs) |> Repo.update()
+  @doc """
+  Updates a library dish. Changed prep or cooking steps also reach its copies in meals that
+  haven't been started, as ingredients do (ADR 0038).
+  """
+  def update_dish(%Dish{} = dish, attrs) do
+    changeset = Dish.changeset(dish, attrs)
+
+    with {:ok, saved} <- Repo.update(changeset) do
+      steps = Map.take(changeset.changes, @steps)
+      if steps != %{}, do: push_steps_to_meals(saved, Map.to_list(steps))
+      {:ok, saved}
+    end
+  end
+
+  defp push_steps_to_meals(%Dish{id: id}, steps) do
+    {_, meal_ids} =
+      Repo.update_all(
+        from(d in MealDish,
+          join: m in assoc(d, :meal),
+          where: d.dish_id == ^id and m.status in [:planning, :prepping],
+          select: d.meal_id
+        ),
+        set: steps
+      )
+
+    meal_ids |> Enum.uniq() |> Enum.each(&changed/1)
+  end
 
   def delete_dish(%Dish{} = dish), do: Repo.delete(dish)
 
@@ -449,8 +493,10 @@ defmodule CookingScheduler.Meals do
     # The cook-time rule is always the library dish's current one, so the weight is in its unit.
     attrs =
       source
-      |> Map.take(Dish.template_fields())
+      # Only a past meal's dish has a prep day; from the library it's the default (ADR 0039).
+      |> Map.take([:prep_day | Dish.template_fields()])
       |> Map.merge(Map.take(dish, [:size_unit, :minutes_per_size, :base_minutes]))
+      |> fill_steps(dish)
 
     # The weight sets the cook time: the copied cook time was for a different bird.
     attrs =
@@ -537,7 +583,12 @@ defmodule CookingScheduler.Meals do
   defp library_worthy?(%MealDish{name: name}), do: not String.starts_with?(name, "New ")
 
   defp sync_to_library(%MealDish{} = dish) do
-    attrs = Map.take(dish, Dish.template_fields())
+    # Blank steps in a meal's copy never erase the recipe's (ADR 0038).
+    attrs =
+      dish
+      |> Map.take(Dish.template_fields())
+      |> Map.reject(fn {k, v} -> k in @steps and v in [nil, ""] end)
+
     key = String.downcase(dish.name)
 
     saved =

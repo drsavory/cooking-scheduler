@@ -19,3 +19,9 @@ in the header bar counts down to the next prep or put-in, or to a cooking dish's
 
 The two columns now start at `md` (768px) instead of `xl`, with the actions column narrower on
 smaller windows. Only phones stack. The sticky column stops below the header, not under it.
+
+## Amendment (2026-12-13): In progress sits above the graph
+
+In progress moves out of the left column to a row of compact cards above the graph, soonest out
+first. In the left column every dish you started pushed Up next further down. On phones, where
+everything stacks, In progress still comes first, then Up next, then the graph.

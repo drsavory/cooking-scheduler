@@ -260,4 +260,19 @@ defmodule CookingSchedulerWeb.PrepLiveTest do
     refute has_element?(lv, "#prep-before_cooking")
     assert has_element?(lv, "#prep-countdown", "today")
   end
+
+  test "prep steps show, even for a dish with no prep time", %{
+    conn: conn,
+    meal: meal,
+    with_prep: p,
+    no_prep: g
+  } do
+    {:ok, _} = Meals.update_meal_dish(p, %{prep_steps: "Peel and quarter"})
+    {:ok, _} = Meals.update_meal_dish(g, %{prep_steps: "Make the stock"})
+
+    {:ok, lv, _} = live(conn, ~p"/meals/#{meal.id}/prep")
+    assert has_element?(lv, "#prep-steps-#{p.id}", "Peel and quarter")
+    assert has_element?(lv, "#prep-steps-#{g.id}", "Make the stock")
+    assert has_element?(lv, "#tick-prepped-#{g.id}")
+  end
 end

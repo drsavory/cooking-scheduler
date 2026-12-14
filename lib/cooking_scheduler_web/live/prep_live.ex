@@ -66,7 +66,7 @@ defmodule CookingSchedulerWeb.PrepLive do
     {:noreply, load(socket)}
   end
 
-  defp prep_entries(entries), do: Enum.filter(entries, &(&1.dish.prep_minutes > 0))
+  defp prep_entries(entries), do: Enum.filter(entries, &MealDish.prep?(&1.dish))
 
   # Prep-ahead dishes grouped by when they're meant to be done (ADR 0022), soonest-needed first.
   defp prep_groups(entries) do
@@ -84,6 +84,11 @@ defmodule CookingSchedulerWeb.PrepLive do
       {title, hint} = labels[day]
       %{day: day, title: title, hint: hint, entries: rows}
     end
+  end
+
+  defp prep_detail(d) do
+    time = if d.prep_minutes > 0, do: "#{Duration.format(d.prep_minutes)} prep"
+    [time, d.notes] |> Enum.reject(&(&1 in [nil, ""])) |> Enum.join(" · ")
   end
 
   defp progress(entries) do
@@ -302,10 +307,14 @@ defmodule CookingSchedulerWeb.PrepLive do
                 >
                   <span class="font-semibold">{e.dish.name}</span>
                   <span class="block text-sm text-base-content/60">
-                    {Duration.format(e.dish.prep_minutes)} prep<span :if={
-                      e.dish.notes not in [nil, ""]
-                    }> · {e.dish.notes}</span>
+                    {prep_detail(e.dish)}
                   </span>
+                  <span
+                    :if={e.dish.prep_steps not in [nil, ""]}
+                    id={"prep-steps-#{e.dish.id}"}
+                    class="mt-1 block whitespace-pre-line text-sm"
+                    phx-no-format
+                  >{e.dish.prep_steps}</span>
                 </.tick>
               </li>
             </ul>

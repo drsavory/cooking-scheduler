@@ -76,7 +76,7 @@ defmodule CookingSchedulerWeb.CookLive do
           projected,
           socket.assigns.scale
         ),
-      cooking: Enum.filter(lives, &(&1.phase == :cooking)),
+      cooking: lives |> Enum.filter(&(&1.phase == :cooking)) |> Enum.sort_by(& &1.out_at),
       resting: Enum.filter(lives, &(&1.phase == :resting)),
       ovens: oven_strip(kitchen, lives, oven_events, meal.oven_marks)
     )
@@ -461,6 +461,11 @@ defmodule CookingSchedulerWeb.CookLive do
 
   defp verb(%{kind: :out, entry: %{dish: d}}), do: "#{d.name} is done"
 
+  # What to do for this task (ADR 0038).
+  defp steps(%{kind: :prep, entry: e}), do: e.dish.prep_steps
+  defp steps(%{kind: :start, entry: e}), do: e.dish.cook_steps
+  defp steps(_task), do: nil
+
   defp button_label(:preheat), do: "It's on"
   defp button_label(:adjust), do: "Done"
   defp button_label(:prep), do: "Prepped"
@@ -561,6 +566,15 @@ defmodule CookingSchedulerWeb.CookLive do
           </a>
         </div>
         <p
+          :if={steps(@task) not in [nil, ""]}
+          id={"steps-#{@dish.id}-#{@task.kind}"}
+          class={[
+            "mt-1 whitespace-pre-line text-sm",
+            @task.state not in [:overdue, :now] && "line-clamp-2"
+          ]}
+          phx-no-format
+        >{steps(@task)}</p>
+        <p
           :if={@task.kind not in [:prep, :preheat, :adjust] and @dish.notes not in [nil, ""]}
           class="mt-1 line-clamp-1 text-xs text-base-content/60"
         >
@@ -591,54 +605,74 @@ defmodule CookingSchedulerWeb.CookLive do
     assigns = assign(assigns, dish: assigns.live.entry.dish)
 
     ~H"""
-    <li id={"cooking-#{@dish.id}"} class="rounded-2xl border border-base-300 bg-base-100/90 p-4">
-      <div class="flex items-center justify-between gap-2">
-        <span class="font-semibold">{@dish.name}</span>
-        <span :if={resource_name(@live.entry)} class="badge badge-secondary badge-soft badge-sm">
-          {resource_name(@live.entry)}
-        </span>
-      </div>
-      <progress class="progress progress-primary mt-3 w-full" value={@live.progress} max="100"></progress>
-      <p
-        :if={MealDish.done_temp_text(@dish)}
-        id={"cooking-done-temp-#{@dish.id}"}
-        class="mt-2 flex items-center gap-1 text-xs text-base-content/70"
-      >
-        <.icon name="hero-beaker-micro" class="size-3.5 text-info" />
-        Done at {MealDish.done_temp_text(@dish)}
-      </p>
-      <div class="mt-2 flex items-baseline justify-between text-sm">
-        <span>Out at <b class="tabular-nums">{Duration.clock(@live.out_at)}</b></span>
-        <span class={[@live.out_at < @now && "font-semibold text-error"]}>
+    <li
+      id={"cooking-#{@dish.id}"}
+      class={[
+        "flex flex-col gap-2 rounded-2xl border p-3",
+        (@live.out_at <= @now && "border-primary bg-primary/10") ||
+          "border-base-300 bg-base-100/90"
+      ]}
+    >
+      <div class="flex items-baseline justify-between gap-2">
+        <span class="truncate font-semibold" title={@dish.name}>{@dish.name}</span>
+        <span class={[
+          "shrink-0 text-sm font-semibold tabular-nums",
+          @live.out_at < @now && "text-error"
+        ]}>
           {if @live.out_at < @now,
             do: "#{Duration.format(@now - @live.out_at)} over",
             else: rel(@live.out_at, @now)}
         </span>
       </div>
-      <div class="mt-3 flex flex-wrap items-center gap-1.5">
-        <span class="mr-1 text-xs text-base-content/60">Taking longer?</span>
-        <button
-          :for={m <- [5, 10, 15, 30]}
-          class="btn btn-xs rounded-full"
-          phx-click="extend"
-          phx-value-dish={@dish.id}
-          phx-value-minutes={m}
+      <progress class="progress progress-primary w-full" value={@live.progress} max="100"></progress>
+      <div class="flex flex-wrap items-center gap-x-1.5 text-xs text-base-content/70">
+        <span>Out at <b class="tabular-nums">{Duration.clock(@live.out_at)}</b></span>
+        <span :if={resource_name(@live.entry)}>· {resource_name(@live.entry)}</span>
+        <span
+          :if={MealDish.done_temp_text(@dish)}
+          id={"cooking-done-temp-#{@dish.id}"}
+          class="inline-flex items-center gap-1"
         >
-          +{m}m
+          · <.icon name="hero-beaker-micro" class="size-3.5 text-info" />
+          Done at {MealDish.done_temp_text(@dish)}
+        </span>
+      </div>
+      <p
+        :if={@dish.cook_steps not in [nil, ""]}
+        id={"cooking-steps-#{@dish.id}"}
+        class="max-h-24 overflow-y-auto whitespace-pre-line text-sm"
+        phx-no-format
+      >{@dish.cook_steps}</p>
+      <div class="mt-auto flex flex-wrap items-center gap-1.5">
+        <div
+          role="group"
+          aria-label={"#{@dish.name} is taking longer"}
+          title="Taking longer? Add time"
+          class="flex gap-1"
+        >
+          <button
+            :for={m <- [5, 10, 15, 30]}
+            class="btn btn-xs rounded-full px-2"
+            phx-click="extend"
+            phx-value-dish={@dish.id}
+            phx-value-minutes={m}
+          >
+            +{m}m
+          </button>
+        </div>
+        <button
+          id={"out-#{@dish.id}"}
+          class={[
+            "btn btn-sm grow rounded-full",
+            (@live.out_at <= @now && "btn-primary") || "btn-soft"
+          ]}
+          phx-click="complete"
+          phx-value-dish={@dish.id}
+          phx-value-kind="out"
+        >
+          <.icon name="hero-check" class="size-4" /> {out_label(@dish)}
         </button>
       </div>
-      <button
-        id={"out-#{@dish.id}"}
-        class={[
-          "btn btn-sm mt-3 w-full rounded-full",
-          (@live.out_at <= @now && "btn-primary") || "btn-soft"
-        ]}
-        phx-click="complete"
-        phx-value-dish={@dish.id}
-        phx-value-kind="out"
-      >
-        <.icon name="hero-check" class="size-4" /> {out_label(@dish)}
-      </button>
     </li>
     """
   end
@@ -1099,15 +1133,6 @@ defmodule CookingSchedulerWeb.CookLive do
         class="mt-6 grid items-start gap-6 md:grid-cols-[19rem_minmax(0,1fr)] lg:grid-cols-[22rem_minmax(0,1fr)] xl:grid-cols-[26rem_minmax(0,1fr)]"
       >
         <div class="space-y-6 md:sticky md:top-20 md:max-h-[calc(100vh-6rem)] md:overflow-y-auto md:pr-1">
-          <section :if={@cooking != []}>
-            <h2 class="mb-3 text-sm font-semibold uppercase tracking-wider text-base-content/50">
-              In progress
-            </h2>
-            <ul id="in-progress" class="space-y-3">
-              <.progress_card :for={l <- @cooking} live={l} now={@now} />
-            </ul>
-          </section>
-
           <section>
             <h2 class="mb-3 text-sm font-semibold uppercase tracking-wider text-base-content/50">
               Up next
@@ -1207,7 +1232,22 @@ defmodule CookingSchedulerWeb.CookLive do
           </div>
         </div>
 
-        <.overview_panel :if={@overview.rows != []} overview={@overview} scale={@scale} />
+        <%!-- On phones this wrapper disappears, so In progress can come before Up next. --%>
+        <div class="contents md:block md:min-w-0 md:space-y-6">
+          <section :if={@cooking != []} class="order-first md:order-none">
+            <h2 class="mb-3 text-sm font-semibold uppercase tracking-wider text-base-content/50">
+              In progress
+            </h2>
+            <ul
+              id="in-progress"
+              class="grid grid-cols-[repeat(auto-fill,minmax(min(15rem,100%),1fr))] gap-3"
+            >
+              <.progress_card :for={l <- @cooking} live={l} now={@now} />
+            </ul>
+          </section>
+
+          <.overview_panel :if={@overview.rows != []} overview={@overview} scale={@scale} />
+        </div>
       </div>
     </Layouts.app>
     """

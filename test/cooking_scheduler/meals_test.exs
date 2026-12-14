@@ -446,4 +446,60 @@ defmodule CookingScheduler.MealsTest do
       assert MealDish.done_temp_text(cleared) == nil
     end
   end
+
+  describe "prep and cooking steps (ADR 0038)" do
+    setup do
+      {:ok, dish} =
+        Meals.create_dish(%{name: "Sprouts", method: :ring, ring_size: :small, cook_minutes: 10})
+
+      {:ok, meal} = Meals.create_meal(%{name: "Christmas 2026"})
+      {:ok, copy} = Meals.add_dish_to_meal(meal, dish)
+      %{dish: dish, meal: meal, copy: copy}
+    end
+
+    test "library steps reach meals not started, but not finished ones", %{dish: dish, copy: copy} do
+      {:ok, past} = Meals.create_meal(%{name: "Christmas 2025"})
+      {:ok, old} = Meals.add_dish_to_meal(past, dish)
+      {:ok, old} = Meals.start_cooking(old, 700)
+      {:ok, _} = Meals.finish_cooking(old, 710)
+
+      {:ok, _} = Meals.update_dish(dish, %{prep_steps: "Trim", cook_steps: "Boil\nDrain"})
+
+      assert %{prep_steps: "Trim", cook_steps: "Boil\nDrain"} = Meals.get_meal_dish!(copy.id)
+      assert %{prep_steps: nil, cook_steps: nil} = Meals.get_meal_dish!(old.id)
+
+      # copying the old meal, or starting from its version, picks up the recipe's steps
+      {:ok, again} = Meals.create_meal_from(Meals.get_meal!(past.id))
+      assert [%{prep_steps: "Trim", cook_steps: "Boil\nDrain"}] = Meals.list_meal_dishes(again)
+
+      {:ok, other} = Meals.create_meal(%{name: "Sunday"})
+      dish = Meals.get_dish!(dish.id)
+
+      assert {:ok, %{prep_steps: "Trim"}} =
+               Meals.add_dish_to_meal(other, dish, from: Meals.get_meal_dish!(old.id))
+    end
+
+    test "a meal's steps update the library, but blank ones don't erase it", ctx do
+      {:ok, copy} = Meals.update_meal_dish(ctx.copy, %{prep_steps: "Trim"})
+      assert Meals.get_dish!(ctx.dish.id).prep_steps == "Trim"
+
+      {:ok, _} = Meals.update_meal_dish(copy, %{prep_steps: "", cook_minutes: 12})
+      assert %{prep_steps: "Trim", cook_minutes: 12} = Meals.get_dish!(ctx.dish.id)
+    end
+  end
+
+  test "when to prep is kept by copies of a meal's dish, not by the library (ADR 0039)" do
+    {:ok, dish} = Meals.create_dish(%{name: "Trifle", method: :appliance, prep_minutes: 30})
+    {:ok, meal} = Meals.create_meal(%{name: "Christmas 2025"})
+    {:ok, past} = Meals.add_dish_to_meal(meal, dish)
+    {:ok, past} = Meals.update_meal_dish(past, %{prep_day: :day_before})
+
+    {:ok, next} = Meals.create_meal(%{name: "Sunday"})
+    dish = Meals.get_dish!(dish.id)
+    assert {:ok, %{prep_day: :before_cooking}} = Meals.add_dish_to_meal(next, dish)
+    assert {:ok, %{prep_day: :day_before}} = Meals.add_dish_to_meal(next, dish, from: past)
+
+    {:ok, copy} = Meals.create_meal_from(meal)
+    assert [%{prep_day: :day_before}] = Meals.list_meal_dishes(copy)
+  end
 end

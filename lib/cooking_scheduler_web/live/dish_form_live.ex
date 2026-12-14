@@ -287,18 +287,29 @@ defmodule CookingSchedulerWeb.DishFormLive do
         </div>
       </div>
 
+      <.input
+        field={@form[:serve_offset_minutes]}
+        type="select"
+        label="Course"
+        options={MealDish.serve_offset_options()}
+      />
+
       <div class="grid gap-x-4 sm:grid-cols-2">
         <.input
-          field={@form[:serve_offset_minutes]}
-          type="select"
-          label="Course"
-          options={MealDish.serve_offset_options()}
+          field={@form[:prep_steps]}
+          type="textarea"
+          rows="3"
+          label="Prep steps"
+          placeholder="Peel and quarter\nParboil for 10 minutes"
+          phx-debounce="400"
         />
         <.input
-          field={@form[:prep_day]}
-          type="select"
-          label="Prep when"
-          options={MealDish.prep_day_options()}
+          field={@form[:cook_steps]}
+          type="textarea"
+          rows="3"
+          label="Cooking steps"
+          placeholder="Into hot fat\nTurn halfway through"
+          phx-debounce="400"
         />
       </div>
 

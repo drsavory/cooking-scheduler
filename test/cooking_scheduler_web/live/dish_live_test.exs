@@ -430,4 +430,33 @@ defmodule CookingSchedulerWeb.DishLiveTest do
     assert has_element?(lv, "#dish-history #history-#{dish.id}", "took 1h 20m")
     assert has_element?(lv, "#dish-history #history-#{dish.id}", "Parboil longer")
   end
+
+  test "prep and cooking steps are written on the dish", %{conn: conn, meal: meal, dish: dish} do
+    {:ok, lv, _} = live(conn, ~p"/meals/#{meal.id}/dishes/#{dish.id}")
+    refute has_element?(lv, "#dish-steps")
+
+    lv |> element("#edit-dish") |> render_click()
+
+    lv
+    |> form("#dish-form", dish: %{prep_steps: "Peel\nParboil", cook_steps: "Turn halfway"})
+    |> render_submit()
+
+    assert %{prep_steps: "Peel\nParboil", cook_steps: "Turn halfway"} =
+             Meals.get_meal_dish!(dish.id)
+
+    assert has_element?(lv, "#dish_prep_steps[readonly]", "Parboil")
+    assert has_element?(lv, "#dish_cook_steps[readonly]", "Turn halfway")
+  end
+
+  test "when to prep is on a meal's dish, not the library dish", %{
+    conn: conn,
+    meal: meal,
+    dish: dish
+  } do
+    {:ok, lv, _} = live(conn, ~p"/meals/#{meal.id}/dishes/#{dish.id}")
+    assert has_element?(lv, "#dish_prep_day")
+
+    {:ok, lv, _} = live(conn, ~p"/dishes/#{Meals.get_meal_dish!(dish.id).dish_id}")
+    refute has_element?(lv, "#dish_prep_day")
+  end
 end

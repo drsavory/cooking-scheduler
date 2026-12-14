@@ -294,7 +294,7 @@ defmodule CookingSchedulerWeb.DishLive do
             id={@f.id}
             name={@f.name}
             readonly={@locked}
-            class="w-full resize-y bg-transparent text-sm outline-none"
+            class="field-sizing-content min-h-10 w-full resize-y bg-transparent text-sm outline-none placeholder:text-base-content/30"
             {@rest}
           >{Phoenix.HTML.Form.normalize_value("textarea", @f.value)}</textarea>
         <% _ -> %>
@@ -532,13 +532,43 @@ defmodule CookingSchedulerWeb.DishLive do
                   class="col-span-2"
                   options={serve_options(@dish.serve_offset_minutes)}
                 />
+                <%!-- Chosen for each meal, so not on the library dish (ADR 0039) --%>
                 <.box
+                  :if={meal_dish?(@dish)}
                   locked={not @editing}
                   f={@dish_form[:prep_day]}
                   label="Prep when"
                   type="select"
                   class="col-span-2"
                   options={MealDish.prep_day_options()}
+                />
+              </div>
+
+              <%!-- What to do, briefly: one thing per line (ADR 0038) --%>
+              <div
+                :if={
+                  @editing or @dish.prep_steps not in [nil, ""] or @dish.cook_steps not in [nil, ""]
+                }
+                id="dish-steps"
+                class="mt-2 grid gap-2 sm:grid-cols-2"
+              >
+                <.box
+                  locked={not @editing}
+                  f={@dish_form[:prep_steps]}
+                  label="Prep steps"
+                  type="textarea"
+                  rows="3"
+                  placeholder={@editing && "Peel and quarter\nParboil for 10 minutes"}
+                  phx-debounce="400"
+                />
+                <.box
+                  locked={not @editing}
+                  f={@dish_form[:cook_steps]}
+                  label="Cooking steps"
+                  type="textarea"
+                  rows="3"
+                  placeholder={@editing && "Into hot fat\nTurn halfway through"}
+                  phx-debounce="400"
                 />
               </div>
 

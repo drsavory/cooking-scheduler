@@ -13,7 +13,7 @@ defmodule CookingScheduler.Meals.Dish do
 
   # The planning values that get copied between a dish and a meal dish.
   @template ~w(name method ring_size oven_share temp temp_unit prep_minutes cook_minutes
-               rest_minutes notes link serve_offset_minutes prep_day size_unit minutes_per_size
+               rest_minutes notes prep_steps cook_steps link serve_offset_minutes size_unit minutes_per_size
                base_minutes done_temp done_temp_unit)a
 
   schema "dishes" do
@@ -27,8 +27,10 @@ defmodule CookingScheduler.Meals.Dish do
     field :cook_minutes, Duration, default: 0
     field :rest_minutes, Duration, default: 0
     field :serve_offset_minutes, :integer, default: 0
-    field :prep_day, Ecto.Enum, values: MealDish.prep_days(), default: :before_cooking
     field :notes, :string
+    # What to do, briefly, one thing per line (ADR 0038).
+    field :prep_steps, :string
+    field :cook_steps, :string
     field :link, :string
     # Sized dishes (ADR 0029): cook time = base + per × weight, the weight asked for each meal.
     field :size_unit, Ecto.Enum, values: MealDish.size_units()
