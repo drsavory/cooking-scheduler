@@ -4,12 +4,13 @@ defmodule CookingSchedulerWeb.PrepLive do
 
   alias CookingScheduler.{Dates, Duration, Kitchen, Meals, Planner}
   alias CookingScheduler.Meals.{DishIngredient, Meal, MealDish}
+  alias CookingSchedulerWeb.DishInfo
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
     meal = Meals.get_meal!(id)
     if connected?(socket), do: Meals.subscribe(meal)
-    {:ok, load(socket, meal)}
+    {:ok, socket |> assign(:info, nil) |> load(meal)}
   end
 
   @impl true
@@ -41,6 +42,7 @@ defmodule CookingSchedulerWeb.PrepLive do
     |> assign(:meal, meal)
     |> assign(:entries, Enum.sort_by(entries, & &1.dish.name))
     |> assign(:ingredients, ingredients)
+    |> DishInfo.refresh()
   end
 
   @impl true
@@ -65,6 +67,10 @@ defmodule CookingSchedulerWeb.PrepLive do
     :ok = Meals.set_all_ingredients_in(socket.assigns.meal, true)
     {:noreply, load(socket)}
   end
+
+  def handle_event("show_info", %{"id" => id}, socket), do: {:noreply, DishInfo.open(socket, id)}
+
+  def handle_event("close_info", _params, socket), do: {:noreply, assign(socket, :info, nil)}
 
   defp prep_entries(entries), do: Enum.filter(entries, &MealDish.prep?(&1.dish))
 
@@ -103,33 +109,48 @@ defmodule CookingSchedulerWeb.PrepLive do
   attr :label, :string, required: true
   attr :event, :string, required: true
   attr :meal_dish_id, :integer, required: true
+  attr :dish, :any, required: true
+  attr :info_id, :string, required: true
   slot :inner_block, required: true
 
   defp tick(assigns) do
     ~H"""
-    <button
-      id={@id}
-      type="button"
-      role="checkbox"
-      aria-checked={to_string(@done)}
-      aria-label={@label}
-      phx-click={@event}
-      phx-value-id={@meal_dish_id}
-      class={[
-        "group flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition",
-        @done && "border-success/40 bg-success/10",
-        !@done && "border-base-300 bg-base-100/80 hover:border-primary/50 hover:shadow-md"
-      ]}
-    >
-      <span class={[
-        "grid size-7 shrink-0 place-items-center rounded-full border-2 transition",
-        @done && "border-success bg-success text-success-content",
-        !@done && "border-base-content/30 group-hover:border-primary"
-      ]}>
-        <.icon :if={@done} name="hero-check-micro" class="size-4" />
-      </span>
-      <span class="min-w-0 flex-1">{render_slot(@inner_block)}</span>
-    </button>
+    <div class={[
+      "flex w-full items-center gap-1 rounded-2xl border p-3 transition",
+      @done && "border-success/40 bg-success/10",
+      !@done && "border-base-300 bg-base-100/80 hover:border-primary/50 hover:shadow-md"
+    ]}>
+      <button
+        id={@id}
+        type="button"
+        role="checkbox"
+        aria-checked={to_string(@done)}
+        aria-label={@label}
+        phx-click={@event}
+        phx-value-id={@meal_dish_id}
+        class="group flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left"
+      >
+        <span class={[
+          "grid size-7 shrink-0 place-items-center rounded-full border-2 transition",
+          @done && "border-success bg-success text-success-content",
+          !@done && "border-base-content/30 group-hover:border-primary"
+        ]}>
+          <.icon :if={@done} name="hero-check-micro" class="size-4" />
+        </span>
+        <span class="min-w-0 flex-1">{render_slot(@inner_block)}</span>
+      </button>
+      <button
+        id={@info_id}
+        type="button"
+        phx-click={DishInfo.show(@dish)}
+        aria-haspopup="dialog"
+        aria-label={"Ingredients, times and steps for #{MealDish.title(@dish)}"}
+        title="Ingredients & times"
+        class="btn btn-ghost btn-sm btn-circle shrink-0 text-base-content/50 hover:text-primary"
+      >
+        <.icon name="hero-information-circle" class="size-5" />
+      </button>
+    </div>
     """
   end
 
@@ -244,6 +265,8 @@ defmodule CookingSchedulerWeb.PrepLive do
                 label={"All ingredients in for #{e.dish.name}"}
                 event="toggle_ingredients"
                 meal_dish_id={e.dish.id}
+                dish={e.dish}
+                info_id={"show-dish-ingredients-#{e.dish.id}"}
               >
                 <span class="font-semibold">{MealDish.title(e.dish)}</span>
                 <span
@@ -304,6 +327,8 @@ defmodule CookingSchedulerWeb.PrepLive do
                   label={"#{e.dish.name} prepped"}
                   event="toggle_prepped"
                   meal_dish_id={e.dish.id}
+                  dish={e.dish}
+                  info_id={"show-dish-prep-#{e.dish.id}"}
                 >
                   <span class="font-semibold">{MealDish.title(e.dish)}</span>
                   <span class="block text-sm text-base-content/60">
@@ -334,6 +359,8 @@ defmodule CookingSchedulerWeb.PrepLive do
           </.link>
         </div>
       </div>
+
+      <DishInfo.modal :if={@info} info={@info} entries={@entries} from="prep" />
     </Layouts.app>
     """
   end

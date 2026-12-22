@@ -72,6 +72,38 @@ defmodule CookingSchedulerWeb.DishInfoTest do
     opens.("#done-name-#{dish.id}-start")
   end
 
+  test "the prep screen opens the same look at a dish from either section", ctx do
+    {:ok, lv, _} = live(ctx.conn, ~p"/meals/#{ctx.meal.id}/prep")
+    refute has_element?(lv, "#dish-info")
+
+    lv |> element("#show-dish-ingredients-#{ctx.dish.id}") |> render_click()
+    assert has_element?(lv, "#dish-info-title", "Yorkshire puddings ×2")
+    assert has_element?(lv, "#dish-info-ingredients li", "280 g")
+    assert has_element?(lv, "#dish-info-prep-steps", "Whisk the batter")
+
+    assert has_element?(
+             lv,
+             ~s|#dish-info-page[href="/meals/#{ctx.meal.id}/dishes/#{ctx.dish.id}?from=prep"]|
+           )
+
+    # Ticking behind the modal keeps it open and in step.
+    lv |> element("#tick-prepped-#{ctx.dish.id}") |> render_click()
+    assert Meals.get_meal_dish!(ctx.dish.id).prepped
+    assert has_element?(lv, "#dish-info")
+
+    lv |> element("#dish-info-close") |> render_click()
+    refute has_element?(lv, "#dish-info")
+
+    lv |> element("#show-dish-prep-#{ctx.dish.id}") |> render_click()
+    assert has_element?(lv, "#dish-info-title", "Yorkshire puddings ×2")
+    lv |> element("#dish-info-close") |> render_click()
+
+    # The tick itself still ticks, and opens nothing.
+    lv |> element("#tick-ingredients-#{ctx.dish.id}") |> render_click()
+    assert Meals.get_meal_dish!(ctx.dish.id).ingredients_in
+    refute has_element?(lv, "#dish-info")
+  end
+
   test "stays up to date, and closes if the dish leaves the meal", ctx do
     {:ok, lv, _} = live(ctx.conn, ~p"/meals/#{ctx.meal.id}/cook")
     lv |> element("#task-name-#{ctx.dish.id}-start") |> render_click()

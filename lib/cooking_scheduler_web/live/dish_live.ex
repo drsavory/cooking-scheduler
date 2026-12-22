@@ -18,9 +18,11 @@ defmodule CookingSchedulerWeb.DishLive do
     if dish.meal_id != meal.id, do: raise(Ecto.NoResultsError, queryable: MealDish)
 
     back =
-      if params["from"] == "cook",
-        do: {~p"/meals/#{meal.id}/cook", "Back to cooking"},
-        else: {~p"/meals/#{meal.id}/plan", "Back to #{meal.name}"}
+      case params["from"] do
+        "cook" -> {~p"/meals/#{meal.id}/cook", "Back to cooking"}
+        "prep" -> {~p"/meals/#{meal.id}/prep", "Back to prep"}
+        _ -> {~p"/meals/#{meal.id}/plan", "Back to #{meal.name}"}
+      end
 
     {:ok,
      socket

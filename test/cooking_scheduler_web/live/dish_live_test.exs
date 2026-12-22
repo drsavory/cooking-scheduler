@@ -122,6 +122,11 @@ defmodule CookingSchedulerWeb.DishLiveTest do
     assert has_element?(lv, ~s|#dish-back[href="/meals/#{meal.id}/cook"]|)
   end
 
+  test "comes back to the prep screen when opened from it", %{conn: conn, meal: meal, dish: dish} do
+    {:ok, lv, _} = live(conn, ~p"/meals/#{meal.id}/dishes/#{dish.id}?from=prep")
+    assert has_element?(lv, ~s|#dish-back[href="/meals/#{meal.id}/prep"]|)
+  end
+
   test "a dish from another meal isn't found", %{conn: conn, dish: dish} do
     {:ok, other} = Meals.create_meal(%{name: "Other"})
 
