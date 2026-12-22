@@ -98,7 +98,7 @@ defmodule CookingScheduler.Planner do
         end
 
       weight = fn e ->
-        if kind == :oven, do: MealDish.oven_units(e.dish.oven_share), else: 1
+        if kind == :oven, do: MealDish.oven_units(e.dish), else: 1
       end
 
       points = mine |> Enum.flat_map(&[&1.cook_at, &1.out_at]) |> Enum.uniq() |> Enum.sort()
@@ -449,8 +449,9 @@ defmodule CookingScheduler.Planner do
         e =
           e
           |> put_resource(oven, :pinned)
+          |> maybe_issue(too_many_lots?(e), too_many_lots(e))
           |> maybe_issue(
-            clashes == [] and over_capacity?(usage, claim.(oven), e),
+            clashes == [] and not too_many_lots?(e) and over_capacity?(usage, claim.(oven), e),
             "Not enough room left in #{oven.name} at that time"
           )
           |> maybe_issue(not reaches?(oven, temp_c), "#{oven.name} can't reach this temperature")
@@ -481,7 +482,12 @@ defmodule CookingScheduler.Planner do
             {add_issue(e, "None of your ovens go to this temperature"), usage}
 
           [] ->
-            {add_issue(e, "No oven with room at this temperature around this time"), usage}
+            msg =
+              if too_many_lots?(e),
+                do: too_many_lots(e),
+                else: "No oven with room at this temperature around this time"
+
+            {add_issue(e, msg), usage}
         end
     end
   end
@@ -548,13 +554,19 @@ defmodule CookingScheduler.Planner do
       stop: e.out_at,
       temp_c: temp_c,
       name: e.dish.name,
-      units: MealDish.oven_units(e.dish.oven_share)
+      units: MealDish.oven_units(e.dish)
     }
+
+  # Several lots that need more than a whole oven between them (ADR 0044).
+  defp too_many_lots?(%Entry{dish: d}),
+    do: d.batches > 1 and MealDish.oven_units(d) > MealDish.oven_capacity()
+
+  defp too_many_lots(%Entry{dish: d}), do: "#{d.batches} lots won't fit in one oven together"
 
   # Would this dish, alongside everything already in the oven at the same time, not fit?
   defp over_capacity?(usage, key, e) do
     used = usage |> overlapping(key, e) |> Enum.map(& &1.units) |> Enum.sum()
-    used + MealDish.oven_units(e.dish.oven_share) > MealDish.oven_capacity()
+    used + MealDish.oven_units(e.dish) > MealDish.oven_capacity()
   end
 
   defp overlapping(usage, key, e) do

@@ -4,6 +4,7 @@ defmodule CookingSchedulerWeb.CookLive do
   alias CookingScheduler.{Clock, Cooking, Duration, Kitchen, Meals, Planner, RecipeLink}
   alias CookingScheduler.Kitchen.Appliance
   alias CookingScheduler.Meals.{Meal, MealDish}
+  alias CookingSchedulerWeb.DishInfo
 
   @tick_ms 15_000
 
@@ -20,7 +21,7 @@ defmodule CookingSchedulerWeb.CookLive do
       Meals.subscribe(meal)
     end
 
-    {:ok, socket |> assign(:scale, "all") |> load(meal)}
+    {:ok, socket |> assign(scale: "all", timing: nil, info: nil) |> load(meal)}
   end
 
   # Reads the meal and its progress from the database and derives everything shown.
@@ -42,6 +43,7 @@ defmodule CookingSchedulerWeb.CookLive do
       oven_events: Planner.oven_events(entries, kitchen)
     )
     |> derive(Clock.now_minutes())
+    |> DishInfo.refresh()
   end
 
   defp derive(socket, now) do
@@ -139,7 +141,7 @@ defmodule CookingSchedulerWeb.CookLive do
 
       %{
         appliance: app,
-        dishes: Enum.map(inside, & &1.entry.dish.name),
+        dishes: Enum.map(inside, &MealDish.title(&1.entry.dish)),
         preheating: preheating,
         setting: setting
       }
@@ -181,6 +183,9 @@ defmodule CookingSchedulerWeb.CookLive do
     {:noreply, load(socket)}
   end
 
+  def handle_event("show_info", %{"id" => id}, socket), do: {:noreply, DishInfo.open(socket, id)}
+  def handle_event("close_info", _params, socket), do: {:noreply, assign(socket, :info, nil)}
+
   def handle_event("undo", %{"event" => event_id}, socket) do
     {:ok, _} = Meals.mark_oven_event(socket.assigns.meal, event_id, false)
     {:noreply, load(socket)}
@@ -198,6 +203,38 @@ defmodule CookingSchedulerWeb.CookLive do
 
     {:noreply, load(socket)}
   end
+
+  # Correcting when a dish really went in, for a tap that came late (ADR 0045).
+  def handle_event("edit_start", %{"dish" => id}, socket) do
+    dish = Meals.get_meal_dish!(id)
+
+    if cooking?(dish) do
+      timing = %{dish: dish, form: start_form(Duration.clock(dish.cook_started_at))}
+      {:noreply, assign(socket, :timing, timing)}
+    else
+      {:noreply, load(socket)}
+    end
+  end
+
+  def handle_event("close_start", _params, socket), do: {:noreply, assign(socket, :timing, nil)}
+
+  def handle_event(
+        "set_start",
+        %{"start" => %{"time" => time}},
+        %{assigns: %{timing: %{dish: %{id: id}}}} = socket
+      ) do
+    dish = Meals.get_meal_dish!(id)
+
+    # Another device may have taken it out or undone the start in the meantime.
+    if cooking?(dish) do
+      {:noreply, set_start(socket, dish, time)}
+    else
+      {:noreply, socket |> assign(:timing, nil) |> load()}
+    end
+  end
+
+  # A second press of Save, after the first has closed the modal.
+  def handle_event("set_start", _params, socket), do: {:noreply, socket}
 
   def handle_event("extend", %{"dish" => id, "minutes" => minutes}, socket) do
     {:ok, _} = id |> Meals.get_meal_dish!() |> Meals.add_extra(String.to_integer(minutes))
@@ -235,6 +272,31 @@ defmodule CookingSchedulerWeb.CookLive do
     {:noreply, load(socket)}
   end
 
+  defp cooking?(dish), do: dish.cook_started_at != nil and dish.cook_done_at == nil
+
+  defp set_start(socket, dish, time) do
+    case parse_start(time, Clock.now_minutes()) do
+      {:ok, at} ->
+        {:ok, _} = Meals.start_cooking(dish, at)
+        socket |> assign(:timing, nil) |> load()
+
+      {:error, message} ->
+        form = start_form(time, time: {message, []})
+        assign(socket, :timing, %{dish: dish, form: form})
+    end
+  end
+
+  defp parse_start(time, now) do
+    case Time.from_iso8601(time <> ":00") do
+      {:ok, %Time{hour: h, minute: m}} when h * 60 + m <= now -> {:ok, h * 60 + m}
+      {:ok, _} -> {:error, "That time hasn't come yet"}
+      {:error, _} -> {:error, "Enter a time"}
+    end
+  end
+
+  defp start_form(time, errors \\ []),
+    do: to_form(%{"time" => time}, as: :start, id: "start-form", errors: errors)
+
   # ---- overview timeline ----------------------------------------------------
 
   # A block per appliance, named and ordered as in the plan's Kitchen load (ADR 0036), with a
@@ -271,18 +333,18 @@ defmodule CookingSchedulerWeb.CookLive do
 
         %{
           id: d.id,
-          name: d.name,
+          name: MealDish.title(d),
           phase: l.phase,
           prepped: d.prepped,
           resource: l.entry.resource,
           dish: d,
           prep: prep_today?(d) && seg.(l.entry.prep_at, prep_to),
-          cook: seg.(l.cook_at, l.out_at),
-          rest: d.rest_minutes > 0 && seg.(l.out_at, l.ready_at),
+          cook: seg.(l.cook_at, l.off_at),
+          rest: d.rest_minutes > 0 && seg.(l.off_at, l.ready_at),
           times: %{
             prep: prep_today?(d) && {l.entry.prep_at, prep_to},
-            cook: {l.cook_at, l.out_at},
-            rest: d.rest_minutes > 0 && {l.out_at, l.ready_at}
+            cook: {l.cook_at, l.off_at},
+            rest: d.rest_minutes > 0 && {l.off_at, l.ready_at}
           }
         }
       end
@@ -442,24 +504,34 @@ defmodule CookingSchedulerWeb.CookLive do
     do: "Switch on #{ev.appliance.name} to #{temp_text(ev.temp)}"
 
   defp verb(%{kind: :adjust, event: ev}), do: "Turn #{ev.appliance.name} to #{temp_text(ev.temp)}"
-  defp verb(%{kind: :prep, entry: e}), do: "Prep #{e.dish.name}"
+  defp verb(%{kind: :prep, entry: e}), do: "Prep #{MealDish.title(e.dish)}"
 
   defp verb(%{kind: :start, entry: %{dish: %{method: :oven} = d} = e}),
-    do: "Put #{d.name} in #{resource_name(e) || "the oven"}"
+    do: "Put #{MealDish.title(d)} in #{resource_name(e) || "the oven"}"
 
   defp verb(%{kind: :start, entry: %{dish: %{method: :ring} = d} = e}),
-    do: "Start #{d.name} on #{resource_name(e) || "the hob"}"
+    do: "Start #{MealDish.title(d)} on #{resource_name(e) || "the hob"}"
 
   defp verb(%{kind: :start, entry: %{dish: d} = e}),
-    do: "Start #{d.name}" <> if(resource_name(e), do: " in #{resource_name(e)}", else: "")
+    do:
+      "Start #{MealDish.title(d)}" <>
+        if(resource_name(e), do: " in #{resource_name(e)}", else: "")
 
   defp verb(%{kind: :out, entry: %{dish: %{method: :oven} = d} = e}),
-    do: "Take #{d.name} out" <> if(resource_name(e), do: " of #{resource_name(e)}", else: "")
+    do:
+      "Take #{MealDish.title(d)} out" <>
+        if(resource_name(e), do: " of #{resource_name(e)}", else: "")
 
   defp verb(%{kind: :out, entry: %{dish: %{method: :ring} = d}}),
-    do: "Take #{d.name} off the heat"
+    do: "Take #{MealDish.title(d)} off the heat"
 
-  defp verb(%{kind: :out, entry: %{dish: d}}), do: "#{d.name} is done"
+  defp verb(%{kind: :out, entry: %{dish: d}}), do: "#{MealDish.title(d)} is done"
+
+  # Said when a dish gets less rest than planned, as that no longer counts as late (ADR 0046).
+  defp short_rest_text(live) do
+    if rest = Cooking.short_rest(live),
+      do: "Rests #{Duration.format(rest)} of #{Duration.format(live.entry.dish.rest_minutes)}"
+  end
 
   # What to do for this task (ADR 0038).
   defp steps(%{kind: :prep, entry: e}), do: e.dish.prep_steps
@@ -520,7 +592,16 @@ defmodule CookingSchedulerWeb.CookLive do
       </div>
 
       <div class="min-w-0 flex-1">
-        <div class="font-semibold leading-snug">{verb(@task)}</div>
+        <button
+          id={"task-name-#{@dish.id}-#{@task.kind}"}
+          type="button"
+          phx-click={DishInfo.show(@dish)}
+          aria-haspopup="dialog"
+          title="Ingredients & times"
+          class="cursor-pointer text-left font-semibold leading-snug transition hover:text-primary"
+        >
+          {verb(@task)}
+        </button>
         <div class="mt-1 flex flex-wrap items-center gap-1">
           <span :if={@task.event} class="badge badge-ghost badge-sm max-w-full">
             <.icon name="hero-fire-micro" class="size-3 shrink-0" />
@@ -546,14 +627,16 @@ defmodule CookingSchedulerWeb.CookLive do
           <span :if={@dish.extra_minutes > 0} class="badge badge-warning badge-soft badge-sm">
             +{@dish.extra_minutes}m added
           </span>
-          <.link
+          <button
             :if={is_nil(@task.event)}
             id={"details-#{@dish.id}-#{@task.kind}"}
-            navigate={~p"/meals/#{@dish.meal_id}/dishes/#{@dish.id}?from=cook"}
-            class="badge badge-ghost badge-sm hover:badge-primary"
+            type="button"
+            phx-click={DishInfo.show(@dish)}
+            aria-haspopup="dialog"
+            class="badge badge-ghost badge-sm cursor-pointer hover:badge-primary"
           >
-            <.icon name="hero-list-bullet-micro" class="size-3" /> Details
-          </.link>
+            <.icon name="hero-list-bullet-micro" class="size-3" /> Ingredients
+          </button>
           <a
             :if={is_nil(@task.event) and @dish.link not in [nil, ""]}
             href={@dish.link}
@@ -613,8 +696,15 @@ defmodule CookingSchedulerWeb.CookLive do
           "border-base-300 bg-base-100/90"
       ]}
     >
-      <div class="flex items-baseline justify-between gap-2">
-        <span class="truncate font-semibold" title={@dish.name}>{@dish.name}</span>
+      <button
+        id={"cooking-name-#{@dish.id}"}
+        type="button"
+        phx-click={DishInfo.show(@dish)}
+        aria-haspopup="dialog"
+        title="Ingredients & times"
+        class="flex w-full cursor-pointer items-baseline justify-between gap-2 text-left transition hover:text-primary"
+      >
+        <span class="truncate font-semibold">{MealDish.title(@dish)}</span>
         <span class={[
           "shrink-0 text-sm font-semibold tabular-nums",
           @live.out_at < @now && "text-error"
@@ -623,20 +713,36 @@ defmodule CookingSchedulerWeb.CookLive do
             do: "#{Duration.format(@now - @live.out_at)} over",
             else: rel(@live.out_at, @now)}
         </span>
-      </div>
-      <progress class="progress progress-primary w-full" value={@live.progress} max="100"></progress>
-      <div class="flex flex-wrap items-center gap-x-1.5 text-xs text-base-content/70">
-        <span>Out at <b class="tabular-nums">{Duration.clock(@live.out_at)}</b></span>
-        <span :if={resource_name(@live.entry)}>· {resource_name(@live.entry)}</span>
-        <span
-          :if={MealDish.done_temp_text(@dish)}
-          id={"cooking-done-temp-#{@dish.id}"}
-          class="inline-flex items-center gap-1"
-        >
-          · <.icon name="hero-beaker-micro" class="size-3.5 text-info" />
-          Done at {MealDish.done_temp_text(@dish)}
+      </button>
+      <button
+        id={"timing-#{@dish.id}"}
+        type="button"
+        phx-click={JS.push_focus() |> JS.push("edit_start", value: %{dish: @dish.id})}
+        aria-haspopup="dialog"
+        title="Change when it started"
+        class="group -m-1.5 flex cursor-pointer flex-col gap-2 rounded-xl p-1.5 text-left transition hover:bg-base-content/5"
+      >
+        <progress class="progress progress-primary w-full" value={@live.progress} max="100"></progress>
+        <span class="flex w-full flex-wrap items-center gap-x-1.5 text-xs text-base-content/70">
+          <span>Out at <b class="tabular-nums">{Duration.clock(@live.out_at)}</b></span>
+          <span :if={resource_name(@live.entry)}>· {resource_name(@live.entry)}</span>
+          <span
+            :if={MealDish.done_temp_text(@dish)}
+            id={"cooking-done-temp-#{@dish.id}"}
+            class="inline-flex items-center gap-1"
+          >
+            · <.icon name="hero-beaker-micro" class="size-3.5 text-info" />
+            Done at {MealDish.done_temp_text(@dish)}
+          </span>
+          <span :if={short_rest_text(@live)} id={"short-rest-#{@dish.id}"}>
+            · {short_rest_text(@live)}
+          </span>
+          <.icon
+            name="hero-pencil-micro"
+            class="ml-auto size-3.5 opacity-40 transition group-hover:opacity-100"
+          />
         </span>
-      </div>
+      </button>
       <p
         :if={@dish.cook_steps not in [nil, ""]}
         id={"cooking-steps-#{@dish.id}"}
@@ -674,6 +780,54 @@ defmodule CookingSchedulerWeb.CookLive do
         </button>
       </div>
     </li>
+    """
+  end
+
+  attr :timing, :map, required: true
+
+  defp start_modal(assigns) do
+    ~H"""
+    <div
+      id="start-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="start-modal-title"
+      class="fixed inset-0 z-[100] flex items-center justify-center p-4"
+      phx-window-keydown="close_start"
+      phx-key="escape"
+      phx-remove={JS.pop_focus()}
+    >
+      <div class="absolute inset-0 bg-base-content/30 backdrop-blur-sm" phx-click="close_start"></div>
+      <.focus_wrap
+        id="start-modal-panel"
+        class="glass pop-in relative w-full max-w-sm rounded-[1.75rem] p-6 shadow-2xl"
+      >
+        <h2 id="start-modal-title" class="text-lg font-bold tracking-tight">
+          When did {MealDish.title(@timing.dish)} start?
+        </h2>
+        <p class="mt-1 text-sm text-base-content/70">The out time moves to match.</p>
+        <.form for={@timing.form} id="start-form" phx-submit="set_start" class="mt-4">
+          <.input
+            field={@timing.form[:time]}
+            type="time"
+            aria-label="Start time"
+            phx-mounted={JS.focus()}
+            class="input input-lg w-full font-bold tabular-nums"
+          />
+          <div class="mt-6 flex justify-end gap-2">
+            <button
+              id="start-cancel"
+              type="button"
+              class="btn btn-glass rounded-full"
+              phx-click="close_start"
+            >
+              Cancel
+            </button>
+            <button id="start-save" type="submit" class="btn btn-glow rounded-full">Save</button>
+          </div>
+        </.form>
+      </.focus_wrap>
+    </div>
     """
   end
 
@@ -807,8 +961,13 @@ defmodule CookingSchedulerWeb.CookLive do
               :for={r <- g.rows}
               id={"overview-row-#{r.id}"}
               tabindex="0"
+              role="button"
+              aria-haspopup="dialog"
               aria-label={r.name}
-              class="group relative h-8 outline-none hover:z-20 focus:z-20"
+              phx-click={DishInfo.show(r.dish)}
+              phx-keydown={DishInfo.show(r.dish)}
+              phx-key="Enter"
+              class="group relative h-8 cursor-pointer outline-none hover:z-20 focus:z-20"
             >
               <span
                 :if={r.prep}
@@ -1142,9 +1301,9 @@ defmodule CookingSchedulerWeb.CookLive do
               id="all-done"
               class="pop-in rounded-3xl bg-gradient-to-br from-secondary/15 to-accent/20 p-10 text-center"
             >
-              <div class="text-5xl">🎄</div>
+              <.icon name="hero-check-circle" class="size-12 text-secondary" />
               <div class="mt-3 text-2xl font-bold">Everything's done</div>
-              <p class="mt-1 text-base-content/60">Time to serve. Merry Christmas!</p>
+              <p class="mt-1 text-base-content/60">Time to serve. Enjoy!</p>
             </div>
             <ul :if={@pending != []} id="tasks" class="space-y-3">
               <.task_card :for={t <- @soon} task={t} now={@now} />
@@ -1174,7 +1333,23 @@ defmodule CookingSchedulerWeb.CookLive do
                 :for={l <- @resting}
                 class="flex items-center justify-between rounded-2xl border border-base-300 bg-base-100/90 px-4 py-3"
               >
-                <span class="font-medium">{l.entry.dish.name}</span>
+                <button
+                  id={"resting-name-#{l.entry.dish.id}"}
+                  type="button"
+                  phx-click={DishInfo.show(l.entry.dish)}
+                  aria-haspopup="dialog"
+                  title="Ingredients & times"
+                  class="cursor-pointer text-left font-medium transition hover:text-primary"
+                >
+                  {MealDish.title(l.entry.dish)}
+                  <span
+                    :if={short_rest_text(l)}
+                    id={"short-rest-#{l.entry.dish.id}"}
+                    class="block text-xs font-normal text-base-content/60"
+                  >
+                    {short_rest_text(l)}
+                  </span>
+                </button>
                 <span class="text-sm text-base-content/60">ready {Duration.clock(l.ready_at)} · {rel(
                   l.ready_at,
                   @now
@@ -1198,7 +1373,15 @@ defmodule CookingSchedulerWeb.CookLive do
                 class="flex items-center gap-2 text-sm text-base-content/60"
               >
                 <.icon name="hero-check-circle-micro" class="size-4 text-success" />
-                <span class="flex-1 truncate">{verb(t)}</span>
+                <button
+                  id={"done-name-#{t.entry.dish.id}-#{t.kind}"}
+                  type="button"
+                  phx-click={DishInfo.show(t.entry.dish)}
+                  aria-haspopup="dialog"
+                  class="min-w-0 flex-1 cursor-pointer truncate text-left transition hover:text-primary"
+                >
+                  {verb(t)}
+                </button>
                 <button
                   class="link link-hover"
                   phx-click="undo"
@@ -1249,6 +1432,15 @@ defmodule CookingSchedulerWeb.CookLive do
           <.overview_panel :if={@overview.rows != []} overview={@overview} scale={@scale} />
         </div>
       </div>
+
+      <.start_modal :if={@timing} timing={@timing} />
+      <DishInfo.modal
+        :if={@info}
+        info={@info}
+        entries={@entries}
+        live={Enum.find(@lives, &(&1.entry.dish.id == @info.id))}
+        from="cook"
+      />
     </Layouts.app>
     """
   end

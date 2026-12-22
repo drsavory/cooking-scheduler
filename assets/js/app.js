@@ -62,6 +62,76 @@ window.addEventListener("phx:focus", e => {
   if(el) el.focus()
 })
 
+// Selecting text in a one-line box with the mouse. On a Mac, drifting slightly above or below the
+// text flips the selection to the start or end of the line, even while still inside the box. So
+// follow the drag ourselves, counting only sideways movement. Browsers that can't say which
+// letter is at a point keep their own behaviour.
+let textDrag = null
+const textEdges = input => {
+  const {left, right} = input.getBoundingClientRect()
+  const {paddingLeft, paddingRight} = getComputedStyle(input)
+  return [left + input.clientLeft + parseFloat(paddingLeft), right - input.clientLeft - parseFloat(paddingRight)]
+}
+const letterAt = (input, x) => {
+  const {top, height} = input.getBoundingClientRect()
+  const [left, right] = textEdges(input)
+  const caret = document.caretPositionFromPoint(Math.max(left + 1, Math.min(x, right - 1)), top + height / 2)
+  if(!caret || caret.offsetNode !== input) return null
+  // Chrome answers 0 over the arrow of a box with suggestions, which is past the text's end.
+  return caret.offset === 0 && x > (left + right) / 2 ? input.value.length : caret.offset
+}
+const updateTextDrag = () => {
+  const {input, anchor, x} = textDrag
+  const letter = letterAt(input, x)
+  if(letter === null) return
+  const [start, end] = [Math.min(anchor, letter), Math.max(anchor, letter)]
+  if(input.selectionStart === start && input.selectionEnd === end) return
+  input.setSelectionRange(start, end, letter < anchor ? "backward" : "forward")
+}
+const followTextDrag = () => {
+  if(!textDrag) return
+  const {input, x} = textDrag
+  const [left, right] = textEdges(input)
+  // Past either end, scroll along a long name.
+  if(x > right) input.scrollLeft += Math.min(x - right, 12)
+  if(x < left) input.scrollLeft -= Math.min(left - x, 12)
+  updateTextDrag()
+  requestAnimationFrame(followTextDrag)
+}
+window.addEventListener("mousedown", e => {
+  textDrag = null
+  const input = e.target
+  // Double clicks select by word and shift extends; both are left to the browser.
+  const plain = e.button === 0 && e.detail === 1 && !e.shiftKey && !e.ctrlKey && !e.defaultPrevented
+  if(!plain || !document.caretPositionFromPoint || !input.matches?.("input[type=text]:enabled")) return
+
+  // The suggestions arrow.
+  if(input.list && e.clientX > textEdges(input)[1] - 24) return
+
+  const anchor = letterAt(input, e.clientX)
+  if(anchor === null) return
+  // A press on text that's already selected is for dragging it elsewhere.
+  const {selectionStart: start, selectionEnd: end} = input
+  if(document.activeElement === input && start < end && anchor >= start && anchor <= end) return
+
+  e.preventDefault()
+  input.focus({preventScroll: true})
+  input.setSelectionRange(anchor, anchor)
+  textDrag = {input, anchor, x: e.clientX}
+  requestAnimationFrame(followTextDrag)
+})
+window.addEventListener("mousemove", e => {
+  if(!textDrag) return
+  if(e.buttons & 1) textDrag.x = e.clientX
+  else textDrag = null
+}, {passive: true})
+window.addEventListener("mouseup", e => {
+  if(!textDrag) return
+  textDrag.x = e.clientX
+  updateTextDrag()
+  textDrag = null
+})
+
 // connect if there are any LiveViews on the page
 liveSocket.connect()
 

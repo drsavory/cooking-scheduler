@@ -36,6 +36,7 @@ defmodule CookingSchedulerWeb.Router do
       on_mount: [CookingSchedulerWeb.SearchHook, {CookingSchedulerWeb.Auth, :require_password}] do
       live "/", HomeLive
       live "/setup", SetupLive
+      live "/ingredients", IngredientsLive
       live "/dishes/new", DishFormLive, :new
       live "/dishes/:id", DishLive, :saved
       live "/meals/:meal_id/dishes/:id", DishLive, :meal

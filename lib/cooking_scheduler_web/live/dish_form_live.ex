@@ -12,7 +12,7 @@ defmodule CookingSchedulerWeb.DishFormLive do
 
   alias CookingScheduler.{Duration, Meals, RecipeImport, RecipeLink}
   alias CookingScheduler.Kitchen.Appliance
-  alias CookingScheduler.Meals.{Dish, MealDish}
+  alias CookingScheduler.Meals.{Dish, IngredientDraft, MealDish}
 
   @impl true
   def mount(_params, session, socket) do
@@ -33,23 +33,28 @@ defmodule CookingSchedulerWeb.DishFormLive do
      |> assign(:importing, false)
      |> assign(:by_weight, false)
      |> assign(:imported, [])
+     |> assign(:known, [])
      |> assign(:form, to_form(Meals.change_dish(dish)))}
   end
 
   @impl true
-  def handle_event("validate", %{"dish" => params}, socket) do
-    form = socket.assigns.dish |> Meals.change_dish(params) |> to_form(action: :validate)
-    {:noreply, socket |> assign(:params, params) |> assign(:form, form)}
-  end
+  def handle_event("validate", %{"dish" => params} = all, socket),
+    do: {:noreply, validate(socket, params, all)}
 
-  def handle_event("save", %{"dish" => params}, socket) do
-    case Meals.create_dish(params) do
-      {:ok, dish} ->
-        # Ingredients that came with an imported recipe (ADR 0023).
-        if socket.assigns.imported != [],
-          do: Meals.add_ingredients_from_text(dish, Enum.join(socket.assigns.imported, "\n"))
+  def handle_event("save", %{"dish" => params} = all, socket) do
+    socket = validate(socket, params, all)
+    imported = socket.assigns.imported
 
-        {:noreply, after_save(socket, dish)}
+    with true <- IngredientDraft.valid?(imported),
+         {:ok, dish} <- Meals.create_dish(params) do
+      # Ingredients that came with an imported recipe, as checked here (ADR 0042).
+      Meals.add_ingredient_drafts(dish, imported)
+      {:noreply, after_save(socket, dish)}
+    else
+      # The ingredient at fault says what's wrong.
+      false ->
+        bad = Enum.find_index(imported, & &1.error)
+        {:noreply, push_event(socket, "focus", %{id: "imported-#{bad}-name"})}
 
       {:error, changeset} ->
         {:noreply, assign(socket, :form, to_form(changeset))}
@@ -101,7 +106,8 @@ defmodule CookingSchedulerWeb.DishFormLive do
     {:noreply,
      socket
      |> assign(:importing, false)
-     |> assign(:imported, recipe.ingredients)
+     |> assign(:imported, IngredientDraft.from_lines(recipe.ingredients))
+     |> assign(:known, Meals.list_ingredients())
      |> assign(:params, params)
      |> assign(:form, form)}
   end
@@ -121,6 +127,15 @@ defmodule CookingSchedulerWeb.DishFormLive do
     do:
       {:noreply,
        socket |> assign(:importing, false) |> put_flash(:error, "Couldn't read that page.")}
+
+  defp validate(socket, params, all) do
+    form = socket.assigns.dish |> Meals.change_dish(params) |> to_form(action: :validate)
+
+    socket
+    |> assign(:params, params)
+    |> assign(:form, form)
+    |> update(:imported, &IngredientDraft.update(&1, all["imported"] || %{}))
+  end
 
   defp after_save(%{assigns: %{meal: nil}} = socket, dish),
     do: push_navigate(socket, to: ~p"/dishes/#{dish.id}")
@@ -162,6 +177,7 @@ defmodule CookingSchedulerWeb.DishFormLive do
   attr :embedded, :boolean, required: true
   attr :importing, :boolean, default: false
   attr :imported, :list, default: []
+  attr :known, :list, default: []
   attr :by_weight, :boolean, default: false
 
   defp dish_form(assigns) do
@@ -339,14 +355,14 @@ defmodule CookingSchedulerWeb.DishFormLive do
           {if @importing, do: "Reading…", else: "Import"}
         </button>
       </div>
-      <p
-        :if={@imported != []}
-        id="imported-ingredients"
-        class="-mt-2 mb-4 text-sm text-base-content/60"
-      >
-        <.icon name="hero-check-circle-micro" class="inline size-4 text-success" />
-        {length(@imported)} ingredients will be added when you save.
-      </p>
+      <section :if={@imported != []} id="import-review" class="pop-in mb-4">
+        <h2 class="text-sm font-semibold">Ingredients from the recipe</h2>
+        <p class="mb-2 text-sm text-base-content/60">
+          {length(IngredientDraft.included(@imported))} of {length(@imported)} will be added when you
+          save. Change anything that isn't right, and untick what you don't want.
+        </p>
+        <.ingredient_drafts drafts={@imported} known={@known} />
+      </section>
 
       <div class="mt-2 flex justify-end gap-2">
         <button
@@ -376,6 +392,7 @@ defmodule CookingSchedulerWeb.DishFormLive do
       embedded={true}
       importing={@importing}
       imported={@imported}
+      known={@known}
       by_weight={@by_weight}
     />
     """
@@ -400,6 +417,7 @@ defmodule CookingSchedulerWeb.DishFormLive do
         embedded={false}
         importing={@importing}
         imported={@imported}
+        known={@known}
         by_weight={@by_weight}
       />
     </Layouts.app>

@@ -611,7 +611,7 @@ defmodule CookingSchedulerWeb.HomeLive do
                 id="new-meal-name"
                 name="meal[name]"
                 value={@new_meal[:name].value}
-                placeholder="Name the meal, e.g. Christmas 2026"
+                placeholder="Name the meal, e.g. Sunday roast"
                 aria-label="Meal name"
                 maxlength="80"
                 class={[
@@ -886,7 +886,10 @@ defmodule CookingSchedulerWeb.HomeLive do
         </ul>
       </section>
 
-      <p class="mt-14 text-center text-sm text-base-content/50">
+      <p class="mt-14 flex justify-center gap-6 text-sm text-base-content/50">
+        <.link id="edit-ingredients" navigate={~p"/ingredients"} class="link link-hover">
+          <.icon name="hero-list-bullet-micro" class="size-4" /> Ingredients
+        </.link>
         <.link id="edit-kitchen" navigate={~p"/setup"} class="link link-hover">
           <.icon name="hero-cog-6-tooth-micro" class="size-4" /> Kitchen settings
         </.link>

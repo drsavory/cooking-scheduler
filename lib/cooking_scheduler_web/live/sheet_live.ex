@@ -75,7 +75,7 @@ defmodule CookingSchedulerWeb.SheetLive do
     do: %{
       at: t.at,
       kind: :prep,
-      label: "Prep #{e.dish.name}",
+      label: "Prep #{MealDish.title(e.dish)}",
       detail: "#{Duration.format(e.dish.prep_minutes)}",
       steps: e.dish.prep_steps
     }
@@ -88,7 +88,8 @@ defmodule CookingSchedulerWeb.SheetLive do
       at: t.at,
       kind: :start,
       label:
-        "#{start_verb(e.dish.method)} #{e.dish.name}" <> if(where, do: " · #{where}", else: ""),
+        "#{start_verb(e.dish.method)} #{MealDish.title(e.dish)}" <>
+          if(where, do: " · #{where}", else: ""),
       detail:
         Enum.join(
           Enum.reject(
@@ -103,7 +104,13 @@ defmodule CookingSchedulerWeb.SheetLive do
 
   defp step(%{kind: :out, entry: e} = t) do
     rest = if e.dish.rest_minutes > 0, do: "rest #{Duration.format(e.dish.rest_minutes)}"
-    %{at: t.at, kind: :out, label: "#{out_verb(e.dish.method)} #{e.dish.name}", detail: rest}
+
+    %{
+      at: t.at,
+      kind: :out,
+      label: "#{out_verb(e.dish.method)} #{MealDish.title(e.dish)}",
+      detail: rest
+    }
   end
 
   defp start_verb(:oven), do: "In:"

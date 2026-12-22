@@ -72,10 +72,10 @@ defmodule CookingSchedulerWeb.CookLiveTest do
     set_clock(7, 5)
     {:ok, lv, _} = live(conn, cook_path())
 
-    lv |> element("#task-#{turkey.id}-prep button") |> render_click()
+    lv |> element("#task-#{turkey.id}-prep button[phx-click=complete]") |> render_click()
     assert Meals.get_meal_dish!(turkey.id).prepped
 
-    lv |> element("#task-#{turkey.id}-start button") |> render_click()
+    lv |> element("#task-#{turkey.id}-start button[phx-click=complete]") |> render_click()
     assert Meals.get_meal_dish!(turkey.id).cook_started_at == 7 * 60 + 5
 
     # now in progress, with an out time of actual start + 4h30
@@ -85,9 +85,10 @@ defmodule CookingSchedulerWeb.CookLiveTest do
   end
 
   test "starting late pushes dinner back and one tap moves it", %{conn: conn, turkey: turkey} do
-    set_clock(7, 30)
+    set_clock(8, 30)
     {:ok, lv, _} = live(conn, cook_path())
-    # the turkey should've gone in at 07:00 and hasn't: dinner is projected 30 min late
+    # the turkey should've gone in at 07:00 and hasn't: even with half its 2h rest, dinner is
+    # projected 30 min late
     assert has_element?(lv, "#status", "Running 30m behind")
     assert has_element?(lv, "#push-dinner", "14:00")
 
@@ -96,29 +97,81 @@ defmodule CookingSchedulerWeb.CookLiveTest do
     assert meal().serve_at == ~T[14:00:00]
     assert has_element?(lv, "#status", "On track")
     # ...and the turkey's start slid with it
-    assert has_element?(lv, "#task-#{turkey.id}-start", "07:30")
+    assert has_element?(lv, "#task-#{turkey.id}-start", "08:30")
   end
 
   test "taking longer: extra time extends the out time and the projected dinner", %{
     conn: conn,
     turkey: turkey
   } do
-    set_clock(7, 0)
+    set_clock(8, 0)
     {:ok, lv, _} = live(conn, cook_path())
-    lv |> element("#task-#{turkey.id}-start button") |> render_click()
+    lv |> element("#task-#{turkey.id}-start button[phx-click=complete]") |> render_click()
+    # an hour late, which comes out of its rest
     assert has_element?(lv, "#status", "On track")
+    assert has_element?(lv, "#short-rest-#{turkey.id}", "Rests 1h of 2h")
 
     lv |> element("#cooking-#{turkey.id} button", "+15m") |> render_click()
     assert Meals.get_meal_dish!(turkey.id).extra_minutes == 15
-    assert has_element?(lv, "#cooking-#{turkey.id}", "11:45")
+    assert has_element?(lv, "#cooking-#{turkey.id}", "12:45")
     assert has_element?(lv, "#status", "Running 15m behind")
     assert has_element?(lv, "#push-dinner", "13:45")
+  end
+
+  describe "correcting when a dish started" do
+    setup %{conn: conn, turkey: turkey} do
+      set_clock(8, 20)
+      {:ok, _} = Meals.start_cooking(turkey, 8 * 60 + 20)
+      {:ok, lv, _} = live(conn, cook_path())
+      refute has_element?(lv, "#start-modal")
+      lv |> element("#timing-#{turkey.id}") |> render_click()
+      %{lv: lv}
+    end
+
+    defp save_start(lv, time),
+      do: lv |> form("#start-form", start: %{time: time}) |> render_submit()
+
+    test "an earlier time moves the out time and dinner", %{lv: lv, turkey: turkey} do
+      assert has_element?(lv, "#start-form input[type=time][value='08:20']")
+      assert has_element?(lv, "#status", "Running 20m behind")
+
+      save_start(lv, "08:00")
+
+      refute has_element?(lv, "#start-modal")
+      assert Meals.get_meal_dish!(turkey.id).cook_started_at == 8 * 60
+      assert has_element?(lv, "#cooking-#{turkey.id}", "12:30")
+      assert has_element?(lv, "#status", "On track")
+    end
+
+    test "a time still to come or left empty is refused", %{lv: lv, turkey: turkey} do
+      for time <- ["08:21", ""] do
+        save_start(lv, time)
+        assert has_element?(lv, "#start-form .text-error")
+        assert Meals.get_meal_dish!(turkey.id).cook_started_at == 8 * 60 + 20
+      end
+
+      save_start(lv, "08:20")
+      refute has_element?(lv, "#start-modal")
+    end
+
+    test "cancelling changes nothing", %{lv: lv, turkey: turkey} do
+      lv |> element("#start-cancel") |> render_click()
+      refute has_element?(lv, "#start-modal")
+      assert Meals.get_meal_dish!(turkey.id).cook_started_at == 8 * 60 + 20
+    end
+
+    test "a dish taken out meanwhile is left alone", %{lv: lv, turkey: turkey} do
+      {:ok, _} = Meals.finish_cooking(Meals.get_meal_dish!(turkey.id), 8 * 60 + 20)
+      save_start(lv, "08:00")
+      refute has_element?(lv, "#start-modal")
+      assert Meals.get_meal_dish!(turkey.id).cook_started_at == 8 * 60 + 20
+    end
   end
 
   test "out of the oven goes to resting", %{conn: conn, turkey: turkey} do
     set_clock(7, 0)
     {:ok, lv, _} = live(conn, cook_path())
-    lv |> element("#task-#{turkey.id}-start button") |> render_click()
+    lv |> element("#task-#{turkey.id}-start button[phx-click=complete]") |> render_click()
 
     set_clock(11, 30)
     send(lv.pid, :tick)
@@ -133,7 +186,7 @@ defmodule CookingSchedulerWeb.CookLiveTest do
   test "undo puts a step back", %{conn: conn, turkey: turkey} do
     set_clock(7, 0)
     {:ok, lv, _} = live(conn, cook_path())
-    lv |> element("#task-#{turkey.id}-start button") |> render_click()
+    lv |> element("#task-#{turkey.id}-start button[phx-click=complete]") |> render_click()
     assert has_element?(lv, "#done-#{turkey.id}-start")
 
     lv |> element("#done-#{turkey.id}-start button", "undo") |> render_click()
@@ -153,7 +206,7 @@ defmodule CookingSchedulerWeb.CookLiveTest do
   test "reset clears progress but keeps the plan", %{conn: conn, turkey: turkey} do
     set_clock(7, 0)
     {:ok, lv, _} = live(conn, cook_path())
-    lv |> element("#task-#{turkey.id}-start button") |> render_click()
+    lv |> element("#task-#{turkey.id}-start button[phx-click=complete]") |> render_click()
     lv |> element("#cooking-#{turkey.id} button", "+10m") |> render_click()
     lv |> element("button", "Reset progress") |> render_click()
 
@@ -169,7 +222,7 @@ defmodule CookingSchedulerWeb.CookLiveTest do
     {:ok, phone, _} = live(conn, cook_path())
     {:ok, tablet, _} = live(Phoenix.ConnTest.build_conn(), cook_path())
 
-    phone |> element("#task-#{turkey.id}-prep button") |> render_click()
+    phone |> element("#task-#{turkey.id}-prep button[phx-click=complete]") |> render_click()
     assert has_element?(tablet, "#done-#{turkey.id}-prep")
 
     for d <- dishes() do
@@ -331,7 +384,7 @@ defmodule CookingSchedulerWeb.CookLiveTest do
       assert has_element?(lv, "#task-#{turkey.id}-preheat", "Switch on")
       assert has_element?(lv, "#task-#{turkey.id}-preheat", "Gas mark 7")
 
-      lv |> element("#task-#{turkey.id}-preheat button") |> render_click()
+      lv |> element("#task-#{turkey.id}-preheat button[phx-click=complete]") |> render_click()
       refute has_element?(lv, "#task-#{turkey.id}-preheat")
       assert has_element?(lv, "#done-#{turkey.id}-preheat")
       assert has_element?(lv, "#oven-strip", "heating up")
@@ -344,7 +397,7 @@ defmodule CookingSchedulerWeb.CookLiveTest do
     test "the oven strip shows what's in each oven", %{conn: conn, turkey: turkey} do
       set_clock(7, 0)
       {:ok, lv, _} = live(conn, cook_path())
-      lv |> element("#task-#{turkey.id}-start button") |> render_click()
+      lv |> element("#task-#{turkey.id}-start button[phx-click=complete]") |> render_click()
       assert has_element?(lv, "#oven-strip", "Turkey (6.1 kg)")
       assert has_element?(lv, "#oven-strip", "Gas mark 7")
     end
@@ -394,7 +447,7 @@ defmodule CookingSchedulerWeb.CookLiveTest do
     {:ok, _} = Meals.start_cooking(turkey, 300)
 
     {:ok, lv, _} = live(conn, cook_path())
-    assert has_element?(lv, "#cooking-done-temp-#{turkey.id}", "74°C · 165°F inside")
+    assert has_element?(lv, "#cooking-done-temp-#{turkey.id}", "Done at 74°C inside")
   end
 
   test "steps show with the task they're for, then while cooking", %{conn: conn, turkey: turkey} do
@@ -410,7 +463,7 @@ defmodule CookingSchedulerWeb.CookLiveTest do
     assert has_element?(sheet, ".sheet-steps", "Butter the skin")
     assert has_element?(sheet, ".sheet-steps", "Baste hourly")
 
-    lv |> element("#task-#{turkey.id}-start button") |> render_click()
+    lv |> element("#task-#{turkey.id}-start button[phx-click=complete]") |> render_click()
     assert has_element?(lv, "#cooking-steps-#{turkey.id}", "Baste hourly")
   end
 end

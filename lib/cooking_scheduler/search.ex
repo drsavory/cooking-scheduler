@@ -13,6 +13,14 @@ defmodule CookingScheduler.Search do
       sub: "Meals and dishes",
       icon: "hero-home",
       href: "/"
+    },
+    %{
+      kind: "page",
+      id: "ingredients",
+      label: "Ingredients",
+      sub: "Rename, file, merge and delete",
+      icon: "hero-list-bullet",
+      href: "/ingredients"
     }
   ]
 

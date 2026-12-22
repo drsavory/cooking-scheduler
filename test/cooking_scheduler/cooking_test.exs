@@ -42,21 +42,40 @@ defmodule CookingScheduler.CookingTest do
   end
 
   test "overdue-to-start dish slides later and pushes dinner back" do
-    [l] = lives([dish(%{})], 10 * 60 + 45)
-    assert l.cook_at == 10 * 60 + 45
-    assert l.ready_at == 10 * 60 + 45 + 120 + 60
+    [l] = lives([dish(%{})], 11 * 60 + 15)
+    assert l.cook_at == 11 * 60 + 15
+    # no more than half the rest can go
+    assert l.ready_at == 11 * 60 + 15 + 120 + 30
     assert Cooking.projected_serve([l], @serve) == l.ready_at
   end
 
   test "started late: out time follows the actual start" do
     [l] = lives([dish(%{cook_started_at: 11 * 60})], 11 * 60 + 30)
-    assert %{phase: :cooking, cook_at: 660, out_at: 780, ready_at: 840, progress: 25} = l
+    assert %{phase: :cooking, cook_at: 660, out_at: 780, ready_at: 810, progress: 25} = l
   end
 
   test "extra time extends the cook and the projected dinner" do
-    [l] = lives([dish(%{cook_started_at: 630, extra_minutes: 15})], 12 * 60)
-    assert l.out_at == 630 + 135
-    assert Cooking.projected_serve([l], @serve) == 765 + 60
+    [l] = lives([dish(%{cook_started_at: 630, extra_minutes: 45})], 12 * 60)
+    assert l.out_at == 630 + 165
+    assert Cooking.projected_serve([l], @serve) == 795 + 30
+  end
+
+  describe "a rest cut short" do
+    test "isn't late until it is under half" do
+      for {started, behind, short} <- [{630, 0, nil}, {631, 0, 59}, {660, 0, 30}, {661, 1, 30}] do
+        [l] = lives([dish(%{cook_started_at: started})], 700)
+        assert {started, Cooking.behind([l]), Cooking.short_rest(l)} == {started, behind, short}
+      end
+    end
+
+    test "keeps shrinking while a dish that is due out stays in" do
+      [l] = lives([dish(%{cook_started_at: 630})], 12 * 60 + 50)
+      assert %{out_at: 750, off_at: 770, ready_at: 810} = l
+      assert Cooking.short_rest(l) == 40
+
+      ls = lives([dish(%{cook_started_at: 630})], 13 * 60 + 10)
+      assert Cooking.behind(ls) == 10
+    end
   end
 
   test "out of the oven: resting, then ready" do

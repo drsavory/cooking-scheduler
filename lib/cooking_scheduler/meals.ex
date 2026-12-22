@@ -8,12 +8,14 @@ defmodule CookingScheduler.Meals do
   """
 
   import Ecto.Query
-  alias CookingScheduler.{Photos, Repo, UnitConversion}
+  alias CookingScheduler.{Cooking, Photos, Repo, UnitConversion}
 
   alias CookingScheduler.Meals.{
     MealDish,
     DishIngredient,
     Ingredient,
+    IngredientDraft,
+    IngredientName,
     Meal,
     Dish,
     ShoppingCheck,
@@ -91,10 +93,13 @@ defmodule CookingScheduler.Meals do
 
   @doc """
   How many minutes after its course's serving time a dish was actually ready (negative =
-  early), or nil if it was never finished.
+  early), or nil if it was never finished. A shorter rest than planned isn't late in itself
+  (`Cooking.ready_at/3`).
   """
-  def lateness(%Meal{} = meal, %MealDish{cook_done_at: done} = d) when is_integer(done),
-    do: done + d.rest_minutes - (Meal.serve_minutes(meal) + d.serve_offset_minutes)
+  def lateness(%Meal{} = meal, %MealDish{cook_done_at: done} = d) when is_integer(done) do
+    serve = Meal.serve_minutes(meal) + d.serve_offset_minutes
+    Cooking.ready_at(d, done, serve) - serve
+  end
 
   def lateness(%Meal{}, %MealDish{}), do: nil
 
@@ -137,7 +142,7 @@ defmodule CookingScheduler.Meals do
 
   @copied ~w(name method ring_size oven_share temp temp_unit prep_minutes cook_minutes
              rest_minutes appliance_id notes prep_steps cook_steps link dish_id serve_offset_minutes prep_day
-             size_unit minutes_per_size base_minutes size done_temp done_temp_unit)a
+             size_unit minutes_per_size base_minutes size done_temp done_temp_unit batches)a
 
   @doc """
   Copies every dish from `source` into `target`: same times, temperatures, notes and
@@ -628,8 +633,8 @@ defmodule CookingScheduler.Meals do
   Everything a meal needs, one row per ingredient, A to Z:
   `%{ingredient:, amounts:, dishes:, bought?:}`. `amounts` is totalled per unit as
   `[{amount, unit}]`, with metric weights and volumes combined (500 g + 1 kg is 1.5 kg; spoons
-  and cups stay separate), and is empty when no dish gives an amount. `dishes` names the dishes
-  that use it. Cupboard staples are included (see `Ingredient.staple`); screens decide where
+  and cups stay separate), and is empty when no dish gives an amount. A dish made in several
+  lots counts that many times (ADR 0044). `dishes` names the dishes that use it. Cupboard staples are included (see `Ingredient.staple`); screens decide where
   to show them.
   """
   def shopping_list(%Meal{id: id}) do
@@ -644,17 +649,17 @@ defmodule CookingScheduler.Meals do
         join: i in assoc(di, :ingredient),
         where: d.meal_id == ^id,
         order_by: [fragment("lower(?)", i.name), d.name],
-        select: {i, di.amount, di.unit, d.name}
+        select: {i, di.amount, di.unit, %{name: d.name, batches: d.batches}}
     )
     |> Enum.group_by(fn {i, _, _, _} -> i end)
     |> Enum.map(fn {ingredient, rows} ->
       amounts =
         rows
         |> Enum.filter(fn {_, amount, _, _} -> amount end)
-        |> Enum.map(fn {_, amount, unit, _} -> {amount, unit} end)
+        |> Enum.map(fn {_, amount, unit, d} -> {amount * d.batches, unit} end)
         |> DishIngredient.combine_amounts()
 
-      dishes = rows |> Enum.map(fn {_, _, _, name} -> name end) |> Enum.uniq()
+      dishes = rows |> Enum.map(fn {_, _, _, d} -> MealDish.title(d) end) |> Enum.uniq()
 
       %{
         ingredient: ingredient,
@@ -762,21 +767,45 @@ defmodule CookingScheduler.Meals do
   def category_order(nil), do: -1
   def category_order(cat), do: Enum.find_index(Ingredient.categories(), &(&1 == cat))
 
-  @doc "Files an ingredient: its aisle `category` and whether it's a cupboard `staple`."
-  def update_ingredient(%Ingredient{} = ingredient, attrs) do
-    with {:ok, updated} <- ingredient |> Ingredient.changeset(attrs) |> Repo.update() do
-      # Staples count as "in", so every meal using it may change.
-      meal_ids =
-        Repo.all(
-          from di in DishIngredient,
-            join: d in assoc(di, :meal_dish),
-            where: di.ingredient_id == ^ingredient.id,
-            distinct: true,
-            select: d.meal_id
-        )
+  @doc """
+  Names of the dishes using each ingredient, in the library or in any meal, A to Z:
+  `%{ingredient_id => [name]}`.
+  """
+  def dish_names_by_ingredient do
+    Repo.all(
+      from di in DishIngredient,
+        left_join: m in assoc(di, :meal_dish),
+        left_join: d in assoc(di, :dish),
+        distinct: true,
+        select: {di.ingredient_id, coalesce(m.name, d.name)}
+    )
+    |> Enum.group_by(&elem(&1, 0), &String.trim(elem(&1, 1)))
+    |> Map.new(fn {id, names} ->
+      {id, names |> Enum.uniq() |> Enum.sort_by(&String.downcase/1)}
+    end)
+  end
 
-      for id <- meal_ids do
-        sync_ingredients_in(%Meal{id: id}, ingredient.id)
+  def change_ingredient(%Ingredient{} = ingredient, attrs \\ %{}),
+    do: Ingredient.changeset(ingredient, attrs)
+
+  @doc "Adds an ingredient to the shared list, without putting it in a dish."
+  def create_ingredient(attrs),
+    do: %Ingredient{} |> Ingredient.changeset(attrs) |> validate_not_listed() |> Repo.insert()
+
+  @doc """
+  Changes an ingredient everywhere it's used: its `name`, its aisle `category` and whether it's
+  a cupboard `staple`. It can't take a name that counts as another ingredient's (see
+  `IngredientName.key/1`); those are for `merge_ingredients/2`.
+  """
+  def update_ingredient(%Ingredient{} = ingredient, attrs) do
+    changeset = ingredient |> Ingredient.changeset(attrs) |> validate_not_listed()
+
+    with {:ok, updated} <- Repo.update(changeset) do
+      for id <- meal_ids_using(ingredient) do
+        # Staples count as "in".
+        if updated.staple != ingredient.staple,
+          do: sync_ingredients_in(%Meal{id: id}, ingredient.id)
+
         changed(id)
       end
 
@@ -784,23 +813,185 @@ defmodule CookingScheduler.Meals do
     end
   end
 
-  @doc """
-  Adds every line of a pasted ingredient list to a dish ("200 g butter", "2 onions, chopped",
-  "1 1/2 cups flour", "salt"). Lines that can't be read are returned in `skipped`. Ounces and
-  pounds become grams, fluid ounces and pints millilitres (via `UnitConversion`).
-  """
-  def add_ingredients_from_text(dish, text) when is_binary(text) do
-    lines =
-      text |> String.split(~r/\r?\n/) |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+  @doc "Deletes an ingredient, taking it out of every dish and meal that uses it."
+  def delete_ingredient(%Ingredient{id: id} = ingredient) do
+    meal_ids = meal_ids_using(ingredient)
+    Repo.delete_all(from i in Ingredient, where: i.id == ^id)
+    Enum.each(meal_ids, &changed/1)
+    :ok
+  end
 
-    Enum.reduce(lines, %{added: [], skipped: []}, fn line, acc ->
-      with {:ok, name, amount, unit} <- DishIngredient.parse_line(line),
-           {:ok, di} <- add_ingredient(dish, name, amount, unit) do
-        %{acc | added: acc.added ++ [di]}
-      else
-        _ -> %{acc | skipped: acc.skipped ++ [line]}
+  defp meal_ids_using(%Ingredient{id: id}) do
+    Repo.all(
+      from di in DishIngredient,
+        join: d in assoc(di, :meal_dish),
+        where: di.ingredient_id == ^id,
+        distinct: true,
+        select: d.meal_id
+    )
+  end
+
+  # Only looks when the name is changing, so older duplicates can still be filed.
+  defp validate_not_listed(changeset) do
+    Ecto.Changeset.validate_change(changeset, :name, fn :name, name ->
+      key = IngredientName.key(name)
+
+      case Enum.find(
+             list_ingredients(),
+             &(&1.id != changeset.data.id and IngredientName.key(&1.name) == key)
+           ) do
+        nil -> []
+        %{name: ^name} -> [name: "is already in the list"]
+        other -> [name: "is already in the list as #{other.name}"]
       end
     end)
+  end
+
+  @doc """
+  Ingredients that look like a misspelling of one added before them:
+  `%{ingredient_id => older ingredient}`. Leaves out any marked as different with
+  `keep_ingredient_apart/1`. See ADR 0041.
+  """
+  def lookalikes(ingredients) do
+    known = Enum.sort_by(list_ingredients(), & &1.id)
+
+    for %Ingredient{kept_apart: false} = ingredient <- ingredients,
+        older =
+          Enum.find(
+            known,
+            &(&1.id < ingredient.id and IngredientName.alike?(&1.name, ingredient.name))
+          ),
+        into: %{},
+        do: {ingredient.id, older}
+  end
+
+  @doc "Remembers that an ingredient is its own thing, not a misspelling of a similar one."
+  def keep_ingredient_apart(%Ingredient{id: id}) do
+    Repo.update_all(from(i in Ingredient, where: i.id == ^id), set: [kept_apart: true])
+    :ok
+  end
+
+  @doc """
+  Makes `from` (one ingredient or a list) and `to` one ingredient, keeping `to`'s name. Every
+  dish and meal that used `from` uses `to` instead, and a dish that had several gets the total. A meal's shopping list
+  shows it bought only if everything it covers was.
+
+  Changes nothing and returns `{:error, {:amounts, dish_name}}` when a dish has several in amounts
+  that don't add up (2 items and 200 g).
+  """
+  def merge_ingredients(from, %Ingredient{id: to_id}) do
+    result =
+      Repo.transaction(fn ->
+        from
+        |> List.wrap()
+        |> Enum.reject(&(&1.id == to_id))
+        # `to` picks up an aisle and staple flag along the way, so is read afresh each time.
+        |> Enum.flat_map(&merge_ingredient(&1, get_ingredient!(to_id)))
+        |> Enum.uniq()
+      end)
+
+    with {:ok, meal_ids} <- result do
+      Enum.each(meal_ids, &changed/1)
+      {:ok, get_ingredient!(to_id)}
+    end
+  end
+
+  # Returns the ids of the meals affected.
+  defp merge_ingredient(%Ingredient{id: from_id} = from, %Ingredient{id: to_id} = to) do
+    ids = [from_id, to_id]
+
+    uses =
+      Repo.all(
+        from di in DishIngredient,
+          where: di.ingredient_id in ^ids,
+          preload: [:meal_dish, :dish]
+      )
+
+    meals =
+      uses
+      |> Enum.filter(& &1.meal_dish)
+      |> Enum.group_by(& &1.meal_dish.meal_id, & &1.ingredient_id)
+
+    merge_checks(meals, ids, to_id)
+
+    uses
+    |> Enum.group_by(&{&1.meal_dish_id, &1.dish_id})
+    |> Enum.each(fn {_owner, rows} -> merge_uses(rows, to_id) end)
+
+    Repo.update_all(from(i in Ingredient, where: i.id == ^to_id),
+      set: [category: to.category || from.category, staple: to.staple or from.staple]
+    )
+
+    Repo.delete_all(from i in Ingredient, where: i.id == ^from_id)
+
+    # "All ingredients in" only moves where two rows became one, or the staple flag did;
+    # elsewhere a tick made by hand is left alone.
+    for {meal_id, used} <- meals,
+        from.staple != to.staple or length(Enum.uniq(used)) == 2,
+        do: sync_ingredients_in(%Meal{id: meal_id}, to_id)
+
+    Map.keys(meals)
+  end
+
+  defp merge_checks(meals, ids, to_id) do
+    for {meal_id, used} <- meals do
+      checks = from c in ShoppingCheck, where: c.meal_id == ^meal_id and c.ingredient_id in ^ids
+      checked = Repo.all(from c in checks, select: c.ingredient_id)
+      Repo.delete_all(checks)
+
+      if Enum.uniq(used) -- checked == [],
+        do: Repo.insert!(%ShoppingCheck{meal_id: meal_id, ingredient_id: to_id})
+    end
+  end
+
+  defp merge_uses([use], to_id),
+    do: use |> Ecto.Changeset.change(ingredient_id: to_id) |> Repo.update!()
+
+  defp merge_uses([a, b], to_id) do
+    case DishIngredient.add_amounts({a.amount, a.unit}, {b.amount, b.unit}) do
+      {:ok, {amount, unit}} ->
+        Repo.delete!(b)
+
+        a
+        |> Ecto.Changeset.change(ingredient_id: to_id, amount: amount, unit: unit)
+        |> Repo.update!()
+
+      :error ->
+        Repo.rollback({:amounts, (a.meal_dish || a.dish).name})
+    end
+  end
+
+  @doc """
+  Adds the ticked `IngredientDraft`s of a checked import or pasted list (ADR 0042) to a dish.
+  An ingredient listed twice ("1 onion", "2 onions, sliced") is totalled. Any that can't be
+  added are returned in `skipped`; there are none if the drafts are `IngredientDraft.valid?/1`.
+  """
+  def add_ingredient_drafts(dish, drafts) do
+    drafts
+    |> IngredientDraft.included()
+    |> Enum.reduce(%{added: [], skipped: []}, fn draft, acc ->
+      case add_listed_ingredient(dish, draft.name, draft.amount, draft.unit, acc.added) do
+        {:ok, di} ->
+          others = Enum.reject(acc.added, &(&1.ingredient_id == di.ingredient_id))
+          %{acc | added: others ++ [di]}
+
+        _ ->
+          %{acc | skipped: acc.skipped ++ [draft]}
+      end
+    end)
+  end
+
+  # `added` is what earlier lines of the same list put in.
+  defp add_listed_ingredient(dish, name, amount, unit, added) do
+    with {:ok, number} <- parse_amount(amount),
+         {:ok, ingredient} <- find_or_create_ingredient(name),
+         pair = {number, DishIngredient.parse_unit(unit)},
+         {:ok, {amount, unit}} <-
+           (case Enum.find(added, &(&1.ingredient_id == ingredient.id)) do
+              nil -> {:ok, pair}
+              earlier -> DishIngredient.add_amounts({earlier.amount, earlier.unit}, pair)
+            end),
+         do: add_ingredient(dish, ingredient.name, amount, unit)
   end
 
   @doc "A dish's ingredients as `[%DishIngredient{ingredient: ...}]`, A to Z. Takes a meal dish or a dish."
@@ -818,7 +1009,7 @@ defmodule CookingScheduler.Meals do
 
   @doc """
   Adds an ingredient to a dish, creating it in the shared list if it's new (names match
-  regardless of case). `amount` is a number or text like "50" or "1/2"; `unit` is one of
+  regardless of case or plural, see `IngredientName.key/1`). `amount` is a number or text like "50" or "1/2"; `unit` is one of
   `DishIngredient.units/0` (none means a count). Adding one the dish already has just
   updates the amount.
 
@@ -877,12 +1068,16 @@ defmodule CookingScheduler.Meals do
 
     case Ecto.Changeset.fetch_change(changeset, :name) do
       {:ok, trimmed} when trimmed != "" ->
-        key = String.downcase(trimmed)
+        known = list_ingredients()
+        lower = String.downcase(trimmed)
+        key = IngredientName.key(trimmed)
 
-        case Repo.one(from i in Ingredient, where: fragment("lower(?)", i.name) == ^key) do
-          nil -> Repo.insert(changeset)
-          existing -> {:ok, existing}
-        end
+        # The exact name wins, in case both "onion" and "onions" are already in the list.
+        existing =
+          Enum.find(known, &(String.downcase(&1.name) == lower)) ||
+            Enum.find(known, &(IngredientName.key(&1.name) == key))
+
+        if existing, do: {:ok, existing}, else: Repo.insert(changeset)
 
       _ ->
         {:error, :name}

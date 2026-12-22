@@ -204,7 +204,7 @@ defmodule CookingSchedulerWeb.PlanLiveTest do
     add_new_dish(lv, %{name: "Roast", method: :oven, temp: "7", cook_minutes: "1h"})
     [dish] = dishes(meal)
 
-    assert has_element?(lv, "#toggle-dish-#{dish.id}", "1h cook")
+    assert has_element?(lv, "#show-dish-#{dish.id}", "1h cook")
     assert has_element?(lv, "#settings-#{dish.id}.hidden")
 
     lv |> element("#toggle-dish-#{dish.id}") |> render_click()
@@ -515,7 +515,7 @@ defmodule CookingSchedulerWeb.PlanLiveTest do
     |> render_change()
 
     assert %{done_temp: 71.0, done_temp_unit: :celsius} = Meals.get_meal_dish!(d.id)
-    assert has_element?(lv, "#dish-card-#{d.id}", "71°C · 160°F inside")
+    assert has_element?(lv, "#dish-card-#{d.id}", "71°C inside")
   end
 
   test "an empty meal copies dishes from a meal picked from one list", %{

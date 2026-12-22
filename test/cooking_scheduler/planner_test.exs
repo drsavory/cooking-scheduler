@@ -362,4 +362,25 @@ defmodule CookingScheduler.PlannerTest do
       assert Planner.suggest([dish(1, [])], @serve, [oven(1, "Oven")], 1) == []
     end
   end
+
+  test "two lots of a dish take twice the oven space" do
+    puddings = dish(1, oven_share: :third, batches: 2, appliance_id: 1)
+    half = dish(2, oven_share: :half, appliance_id: 1)
+    quarter = dish(2, oven_share: :quarter, appliance_id: 1)
+
+    entries = Planner.plan([puddings, quarter], @serve, [oven(1, "Oven")])
+    assert Enum.all?(entries, &(&1.issues == []))
+    assert [%{peak: 11}] = Planner.load(entries, [oven(1, "Oven")])
+
+    entries = Planner.plan([puddings, half], @serve, [oven(1, "Oven")])
+    assert Enum.any?(entries, &(&1.issues != []))
+  end
+
+  test "lots that need more than a whole oven say so, pinned or not" do
+    for id <- [nil, 1] do
+      d = dish(1, oven_share: :half, batches: 3, appliance_id: id)
+      [e] = Planner.plan([d], @serve, [oven(1, "Oven")])
+      assert e.issues == ["3 lots won't fit in one oven together"]
+    end
+  end
 end

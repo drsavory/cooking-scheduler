@@ -372,7 +372,7 @@ defmodule CookingSchedulerWeb.CoreComponents do
 
       <.confirm_button
         id={"delete-meal-\#{meal.id}"}
-        title="Delete Christmas?"
+        title="Delete this meal?"
         message="This can't be undone."
         confirm_label="Delete"
         on_confirm={JS.push("delete_meal", value: %{id: meal.id})}

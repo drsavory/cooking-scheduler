@@ -2,7 +2,7 @@ defmodule CookingScheduler.Meals.MealDish do
   use Ecto.Schema
   import Ecto.Changeset
 
-  alias CookingScheduler.{Duration, RecipeLink, UnitConversion}
+  alias CookingScheduler.{Duration, RecipeLink}
   alias CookingScheduler.Kitchen.Appliance
 
   @methods ~w(oven ring appliance)a
@@ -16,6 +16,9 @@ defmodule CookingScheduler.Meals.MealDish do
   # Sized dishes (ADR 0029): the weight unit a cook-time rule is written in.
   @size_units ~w(kg lb)a
 
+  # How many lots of the recipe one meal can make (ADR 0044).
+  @max_batches 6
+
   schema "meal_dishes" do
     field :name, :string
     field :method, Ecto.Enum, values: @methods, default: :oven
@@ -26,6 +29,8 @@ defmodule CookingScheduler.Meals.MealDish do
     field :temp_unit, Ecto.Enum, values: Appliance.temp_units()
     field :ring_size, Ecto.Enum, values: Appliance.ring_sizes()
     field :oven_share, Ecto.Enum, values: Keyword.keys(@oven_shares), default: :third
+    # Lots of the recipe being made together. Ingredients and oven space are for one lot.
+    field :batches, :integer, default: 1
     belongs_to :appliance, Appliance
     belongs_to :meal, CookingScheduler.Meals.Meal
     belongs_to :dish, CookingScheduler.Meals.Dish
@@ -137,17 +142,27 @@ defmodule CookingScheduler.Meals.MealDish do
   @doc "Total space in an oven, in the same units as `oven_units/1`."
   def oven_capacity, do: 12
 
-  @doc "How many twelfths of an oven a share takes up."
-  def oven_units(share), do: Keyword.fetch!(@oven_shares, share || :third)
+  @doc "How many twelfths of an oven a dish takes up, all its lots together."
+  def oven_units(%{oven_share: share, batches: batches}),
+    do: Keyword.fetch!(@oven_shares, share || :third) * batches
+
+  @doc "How many lots to make, as `{label, value}` pairs for a select."
+  def batch_options,
+    do: for(n <- 1..@max_batches, do: {if(n == 1, do: "1 lot", else: "#{n} lots"), n})
+
+  @doc ~s|The dish's name with how many lots: "Yorkshire puddings ×2", or just the name for one.|
+  def title(%{name: name, batches: n}) when n > 1, do: "#{name} ×#{n}"
+  def title(%{name: name}), do: name
 
   @fields ~w(name method prep_minutes cook_minutes rest_minutes temp temp_unit ring_size oven_share
              appliance_id notes prep_steps cook_steps link ingredients_in prepped serve_offset_minutes prep_day next_time
-             size_unit minutes_per_size base_minutes size done_temp done_temp_unit)a
+             size_unit minutes_per_size base_minutes size done_temp done_temp_unit batches)a
 
   def changeset(dish, attrs) do
     dish
     |> cast(attrs, @fields)
-    |> validate_required([:name, :method])
+    |> validate_required([:name, :method, :batches])
+    |> validate_number(:batches, greater_than: 0, less_than_or_equal_to: @max_batches)
     |> validate_length(:name, max: 80)
     |> RecipeLink.validate(:link)
     |> default_zero([:prep_minutes, :cook_minutes, :rest_minutes, :base_minutes])
@@ -200,17 +215,11 @@ defmodule CookingScheduler.Meals.MealDish do
   @doc "Inside-temperature units as `{label, value}` pairs for a select."
   def done_temp_unit_options, do: [{"°C", :celsius}, {"°F", :fahrenheit}]
 
-  @doc ~s|"74°C · 165°F inside", or nil when there's no inside temperature.|
+  @doc ~s|"74°C inside", in the scale it was entered in, or nil when there's no inside temperature.|
   def done_temp_text(%{done_temp: nil}), do: nil
 
-  def done_temp_text(%{done_temp: t, done_temp_unit: unit}) do
-    unit = unit || :celsius
-    other = if unit == :celsius, do: :fahrenheit, else: :celsius
-    converted = UnitConversion.convert!(t, unit, other, round: 0)
-    "#{degrees(t, unit)} · #{degrees(converted, other)} inside"
-  end
-
-  defp degrees(t, unit), do: "#{round(t)}#{if unit == :celsius, do: "°C", else: "°F"}"
+  def done_temp_text(%{done_temp: t, done_temp_unit: unit}),
+    do: "#{round(t)}#{if unit == :fahrenheit, do: "°F", else: "°C"} inside"
 
   # A new weight (or rule) sets the cook time, unless the cook time was typed in the same go.
   defp cook_from_size(changeset) do

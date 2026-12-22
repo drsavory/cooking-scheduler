@@ -426,11 +426,20 @@ defmodule CookingScheduler.MealsTest do
     end
   end
 
+  test "lateness: a shorter rest isn't late until it is under half" do
+    meal = %CookingScheduler.Meals.Meal{serve_at: ~T[13:00:00]}
+    late = &Meals.lateness(meal, %MealDish{rest_minutes: 120, cook_done_at: &1})
+
+    assert late.(10 * 60 + 50) == -10
+    assert late.(11 * 60 + 36) == 0
+    assert late.(12 * 60 + 10) == 10
+  end
+
   describe "inside temperature" do
     test "is °C unless said, copied into meals, and checked as a probe reading" do
       {:ok, dish} = Meals.create_dish(dish_attrs(%{name: "Pork", done_temp: "71"}))
       assert %{done_temp: 71.0, done_temp_unit: :celsius} = dish
-      assert MealDish.done_temp_text(dish) == "71°C · 160°F inside"
+      assert MealDish.done_temp_text(dish) == "71°C inside"
 
       {:ok, d} = Meals.add_dish_to_meal(meal("Sunday", ~D[2026-11-22]), dish)
       assert %{done_temp: 71.0, done_temp_unit: :celsius} = d

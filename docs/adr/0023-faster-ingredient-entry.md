@@ -1,6 +1,6 @@
 # 0023. Faster ingredient entry: paste a list, import a recipe
 
-- Status: Accepted
+- Status: Accepted (ingredients are checked before they're added, see 0042)
 - Date: 2026-11-09
 
 ## Context

@@ -11,6 +11,8 @@ defmodule CookingScheduler.Meals.Ingredient do
     # Always in the cupboard (salt, oil): shown under "check the cupboard", not the buy list.
     field :staple, :boolean, default: false
     field :category, Ecto.Enum, values: @categories
+    # Someone has said this isn't a misspelling of an older, similar ingredient (ADR 0041).
+    field :kept_apart, :boolean, default: false
     timestamps(type: :utc_datetime)
   end
 
@@ -36,7 +38,7 @@ defmodule CookingScheduler.Meals.Ingredient do
   def changeset(ingredient, attrs) do
     ingredient
     |> cast(attrs, [:name, :staple, :category])
-    |> update_change(:name, &String.trim/1)
+    |> update_change(:name, &(&1 && String.trim(&1)))
     |> validate_required([:name])
     |> validate_length(:name, max: 80)
     |> unique_constraint(:name, name: :ingredients_lower_name_index)

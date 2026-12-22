@@ -1,6 +1,6 @@
 # 0003. Dish detail view and ingredients
 
-- Status: Accepted
+- Status: Accepted (how names match is extended by 0041)
 - Date: 2026-11-07
 
 ## Context

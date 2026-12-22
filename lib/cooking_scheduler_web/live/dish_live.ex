@@ -8,7 +8,7 @@ defmodule CookingSchedulerWeb.DishLive do
 
   alias CookingScheduler.{Dates, Duration, Kitchen, Meals, Photos, RecipeImport, RecipeLink}
   alias CookingScheduler.Kitchen.Appliance
-  alias CookingScheduler.Meals.{MealDish, DishIngredient, Dish}
+  alias CookingScheduler.Meals.{MealDish, DishIngredient, Dish, IngredientDraft}
 
   @impl true
   def mount(%{"meal_id" => meal_id, "id" => id} = params, _session, socket) do
@@ -41,6 +41,7 @@ defmodule CookingSchedulerWeb.DishLive do
     |> assign(:error, nil)
     |> assign(:editing, false)
     |> assign(:importing, false)
+    |> assign(:imported, [])
     |> assign(:photos, Photos.list_for(dish))
     |> assign(:history, if(match?(%Dish{}, dish), do: Meals.dish_history(dish), else: []))
     |> assign_dish(dish)
@@ -64,8 +65,11 @@ defmodule CookingSchedulerWeb.DishLive do
   defp reload(%Dish{id: id}), do: Meals.get_dish!(id)
 
   defp load_ingredients(socket) do
+    ingredients = Meals.list_dish_ingredients(socket.assigns.dish)
+
     socket
-    |> assign(:ingredients, Meals.list_dish_ingredients(socket.assigns.dish))
+    |> assign(:ingredients, ingredients)
+    |> assign(:lookalikes, ingredients |> Enum.map(& &1.ingredient) |> Meals.lookalikes())
     |> assign(:known, Meals.list_ingredients())
     |> assign(:form, to_form(%{"name" => "", "amount" => "", "unit" => ""}, as: :ingredient))
     |> assign(:paste_form, to_form(%{"text" => ""}, as: :paste))
@@ -132,29 +136,21 @@ defmodule CookingSchedulerWeb.DishLive do
     end
   end
 
-  # A whole list at once (ADR 0023): one ingredient per line.
-  def handle_event("paste_ingredients", %{"paste" => %{"text" => text}}, socket) do
-    %{added: added, skipped: skipped} = Meals.add_ingredients_from_text(socket.assigns.dish, text)
+  # A whole list at once (ADR 0023): one ingredient per line, checked before it's added. The
+  # text stays in its box in case the check is cancelled.
+  def handle_event("paste_ingredients", %{"paste" => %{"text" => text} = params}, socket) do
+    case text |> String.split(~r/\r?\n/) |> IngredientDraft.from_lines() do
+      [] ->
+        {:noreply, assign(socket, :error, "Paste at least one ingredient")}
 
-    socket =
-      socket
-      |> load_ingredients()
-      |> assign(
-        :error,
-        if(skipped == [], do: nil, else: "Couldn't read: " <> Enum.join(skipped, "; "))
-      )
-
-    socket =
-      if added == [],
-        do: socket,
-        else:
-          put_flash(
-            socket,
-            :info,
-            "Added #{length(added)} #{if length(added) == 1, do: "ingredient", else: "ingredients"}"
-          )
-
-    {:noreply, socket}
+      drafts ->
+        {:noreply,
+         socket
+         |> assign(:error, nil)
+         |> assign(:paste_form, to_form(params, as: :paste))
+         |> assign(:imported, drafts)
+         |> push_event("focus", %{id: "imported-0-name"})}
+    end
   end
 
   def handle_event("file_ingredient", %{"ingredient_id" => id, "ingredient" => attrs}, socket) do
@@ -168,7 +164,45 @@ defmodule CookingSchedulerWeb.DishLive do
     end
   end
 
-  # Pulls ingredients (and times, where the dish has none) from the recipe link (ADR 0023).
+  # A likely typo, e.g. carot and carrot (ADR 0041).
+  def handle_event("resolve_lookalike", params, socket) do
+    %{ingredients: ingredients, lookalikes: lookalikes} = socket.assigns
+
+    error =
+      case resolve_lookalike(params, Enum.map(ingredients, & &1.ingredient), lookalikes) do
+        :ok -> nil
+        {:error, message} -> message
+      end
+
+    {:noreply, socket |> assign(:error, error) |> load_ingredients()}
+  end
+
+  # Ingredients read from a recipe or a pasted list, being checked before they're added (ADR 0042).
+  def handle_event("validate_imported", params, socket),
+    do: {:noreply, update_imported(socket, params)}
+
+  def handle_event("add_imported", params, socket) do
+    socket = update_imported(socket, params)
+    imported = socket.assigns.imported
+
+    if IngredientDraft.valid?(imported) do
+      %{added: added} = Meals.add_ingredient_drafts(socket.assigns.dish, imported)
+
+      {:noreply,
+       socket
+       |> assign(:imported, [])
+       |> load_ingredients()
+       |> put_flash(:info, "Added #{ingredient_count(length(added))}")}
+    else
+      bad = Enum.find_index(imported, & &1.error)
+      {:noreply, push_event(socket, "focus", %{id: "imported-#{bad}-name"})}
+    end
+  end
+
+  def handle_event("cancel_imported", _params, socket),
+    do: {:noreply, assign(socket, :imported, [])}
+
+  # Reads ingredients (and times, where the dish has none) from the recipe link (ADR 0023).
   def handle_event("import_recipe", _params, socket) do
     link = socket.assigns.dish.link
 
@@ -181,7 +215,7 @@ defmodule CookingSchedulerWeb.DishLive do
   @impl true
   def handle_async(:import, {:ok, {:ok, recipe}}, socket) do
     dish = socket.assigns.dish
-    %{added: added} = Meals.add_ingredients_from_text(dish, Enum.join(recipe.ingredients, "\n"))
+    imported = IngredientDraft.from_lines(recipe.ingredients)
 
     times =
       for {field, value} <- [prep_minutes: recipe.prep_minutes, cook_minutes: recipe.cook_minutes],
@@ -192,19 +226,21 @@ defmodule CookingSchedulerWeb.DishLive do
 
     if times != %{}, do: {:ok, _} = update_meal_dish(dish, times)
 
-    summary =
-      ["#{length(added)} ingredients"] ++
-        if(times == %{}, do: [], else: ["times from the recipe"])
+    message =
+      case {times != %{}, imported != []} do
+        {true, true} -> "Times filled in. Check the ingredients, then add them."
+        {true, false} -> "Times filled in. The recipe doesn't list any ingredients."
+        {false, true} -> "Check the ingredients, then add them."
+        {false, false} -> "The recipe doesn't list any ingredients."
+      end
 
     {:noreply,
      socket
      |> assign(:importing, false)
      |> assign_dish(reload(dish))
-     |> load_ingredients()
-     |> put_flash(
-       :info,
-       "Imported " <> Enum.join(summary, " and ") <> " from #{RecipeLink.host(dish.link)}"
-     )}
+     |> assign(:imported, imported)
+     |> put_flash(:info, message)
+     |> push_event("focus", %{id: "imported-0-name"})}
   end
 
   def handle_async(:import, {:ok, {:error, reason}}, socket) do
@@ -223,7 +259,13 @@ defmodule CookingSchedulerWeb.DishLive do
       {:noreply,
        socket |> assign(:importing, false) |> put_flash(:error, "Couldn't read that page.")}
 
+  defp update_imported(socket, params),
+    do: update(socket, :imported, &IngredientDraft.update(&1, params["imported"] || %{}))
+
   # ---- display helpers ------------------------------------------------------
+
+  defp ingredient_count(1), do: "1 ingredient"
+  defp ingredient_count(n), do: "#{n} ingredients"
 
   defp lateness_label(nil), do: "not finished"
   defp lateness_label(0), do: "on time"
@@ -399,6 +441,14 @@ defmodule CookingSchedulerWeb.DishLive do
                 Cooking
               </h2>
               <div class="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-2">
+                <.box
+                  :if={meal_dish?(@dish)}
+                  locked={not @editing}
+                  f={@dish_form[:batches]}
+                  label="Make"
+                  type="select"
+                  options={MealDish.batch_options()}
+                />
                 <%= if @dish.method == :oven do %>
                   <.box
                     locked={not @editing}
@@ -612,7 +662,7 @@ defmodule CookingSchedulerWeb.DishLive do
                       type="button"
                       id="import-recipe"
                       phx-click="import_recipe"
-                      disabled={@importing}
+                      disabled={@importing or @imported != []}
                       class="btn btn-xs btn-primary btn-soft rounded-full"
                     >
                       <.icon
@@ -670,6 +720,9 @@ defmodule CookingSchedulerWeb.DishLive do
                   <span :if={h.meal_dish.size} class="font-semibold">
                     {MealDish.size_text(h.meal_dish.size, h.meal_dish.size_unit)}
                   </span>
+                  <span :if={h.meal_dish.batches > 1} class="font-semibold">
+                    {h.meal_dish.batches} lots
+                  </span>
                   <span>Planned {Duration.format(h.meal_dish.cook_minutes)}, took {Duration.format(
                     Meals.actual_cook(h.meal_dish)
                   )}</span>
@@ -697,6 +750,48 @@ defmodule CookingSchedulerWeb.DishLive do
                 {length(@ingredients)}
               </span>
             </h2>
+
+            <.form
+              :if={@imported != []}
+              for={%{}}
+              id="import-review"
+              phx-change="validate_imported"
+              phx-submit="add_imported"
+              class="pop-in mb-5 rounded-2xl border border-primary/40 bg-primary/5 p-4"
+            >
+              <h3 class="font-semibold">Check these ingredients</h3>
+              <p class="mb-3 text-sm text-base-content/60">
+                Nothing is added yet. Change anything that isn't right, and untick what you don't
+                want.
+              </p>
+              <.ingredient_drafts drafts={@imported} known={@known} />
+              <div class="mt-3 flex justify-end gap-2">
+                <button
+                  type="button"
+                  id="cancel-imported"
+                  phx-click="cancel_imported"
+                  class="btn btn-sm btn-ghost rounded-full"
+                >
+                  Cancel
+                </button>
+                <button
+                  id="add-imported"
+                  disabled={IngredientDraft.included(@imported) == []}
+                  class="btn btn-sm btn-primary rounded-full"
+                >
+                  <.icon name="hero-plus-micro" class="size-4" />
+                  Add {ingredient_count(length(IngredientDraft.included(@imported)))}
+                </button>
+              </div>
+            </.form>
+
+            <p
+              :if={meal_dish?(@dish) and @dish.batches > 1 and @ingredients != []}
+              id="ingredients-per-lot"
+              class="mb-2 text-sm text-base-content/60"
+            >
+              Amounts here are for one lot. The shopping list has enough for {@dish.batches}.
+            </p>
 
             <ul id="ingredient-list" class="grid gap-1.5">
               <li
@@ -734,6 +829,10 @@ defmodule CookingSchedulerWeb.DishLive do
                   </button>
                 </div>
                 <.ingredient_filing_form ingredient={di.ingredient} id={"file-#{di.ingredient.id}"} />
+                <.ingredient_lookalike
+                  ingredient={di.ingredient}
+                  lookalike={@lookalikes[di.ingredient.id]}
+                />
               </li>
             </ul>
 
@@ -785,7 +884,11 @@ defmodule CookingSchedulerWeb.DishLive do
             </.form>
             <p :if={@error} id="ingredient-error" class="mt-1 text-sm text-error">{@error}</p>
 
-            <details id="paste-ingredients" class="mt-4 group">
+            <details
+              :if={@imported == [] and !@importing}
+              id="paste-ingredients"
+              class="mt-4 group"
+            >
               <summary class="cursor-pointer text-sm text-base-content/60 hover:text-primary">
                 <.icon name="hero-clipboard-document-micro" class="inline size-4" />
                 Paste a list instead
@@ -799,7 +902,7 @@ defmodule CookingSchedulerWeb.DishLive do
                   aria-label="Ingredient list"
                 />
                 <button id="paste-add" class="btn btn-sm btn-primary btn-soft rounded-full">
-                  <.icon name="hero-plus-micro" class="size-4" /> Add them all
+                  <.icon name="hero-clipboard-document-check-micro" class="size-4" /> Check the list
                 </button>
               </.form>
             </details>

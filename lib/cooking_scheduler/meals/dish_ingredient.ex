@@ -97,6 +97,20 @@ defmodule CookingScheduler.Meals.DishIngredient do
   end
 
   @doc """
+  Adds two `{amount, unit}` pairs into one, or `:error` when they don't add up (2 items and
+  200 g). A missing amount gives way to the other.
+  """
+  def add_amounts({nil, _}, pair), do: {:ok, pair}
+  def add_amounts(pair, {nil, _}), do: {:ok, pair}
+
+  def add_amounts(a, b) do
+    case combine_amounts([a, b]) do
+      [total] -> {:ok, total}
+      _ -> :error
+    end
+  end
+
+  @doc """
   Reads one line of an ingredient list: `"200 g butter"` -> `{:ok, "butter", "200", :g}`,
   `"2 onions, chopped"` -> `{:ok, "onions", "2", nil}`, `"salt"` -> `{:ok, "salt", nil, nil}`.
   Units the app doesn't store (oz, lb, fl oz, pints) are converted to grams or millilitres.
@@ -219,6 +233,17 @@ defmodule CookingScheduler.Meals.DishIngredient do
   def format(%__MODULE__{amount: nil}), do: nil
   def format(%__MODULE__{amount: a, unit: nil}), do: count(a)
   def format(%__MODULE__{amount: a, unit: u}), do: "#{format_number(a)} #{u}"
+
+  @doc ~s|`format/1` for several lots of the dish: 600 g for 2 lots is "1.2 kg".|
+  def format(%__MODULE__{amount: a, unit: u}, batches) when is_number(a) and batches > 1,
+    do: [{a * batches, u}] |> combine_amounts() |> hd() |> format_amount()
+
+  def format(%__MODULE__{} = di, _batches), do: format(di)
+
+  @doc ~s|An amount as it goes in a text box: 227.0 -> "227", "1 1/2" as it is, nil -> "".|
+  def amount_text(nil), do: ""
+  def amount_text(text) when is_binary(text), do: text
+  def amount_text(number), do: format_number(number)
 
   # No unit means whole items: "3 items", "1 item".
   defp count(1.0), do: "1 item"

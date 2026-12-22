@@ -88,12 +88,28 @@ defmodule CookingSchedulerWeb.DishFormLiveTest do
     html = render_async(lv)
 
     assert html =~ "Nut roast"
-    assert has_element?(lv, "#imported-ingredients", "2 ingredients")
+    assert has_element?(lv, "#import-review", "2 of 2")
+    assert has_element?(lv, ~s|#imported-0-name[value="mixed nuts"]|)
 
-    lv |> form("#dish-form", dish: %{temp: "6"}) |> render_submit()
+    # a bad amount holds the whole save back
+    lv |> form("#dish-form", imported: %{"1" => %{amount: "lots"}}) |> render_submit()
+    assert has_element?(lv, "#imported-1-error")
+    assert Meals.list_dishes() == []
+
+    lv
+    |> form("#dish-form",
+      dish: %{temp: "6"},
+      imported: %{"0" => %{name: "Walnuts"}, "1" => %{amount: "2"}}
+    )
+    |> render_submit()
+
     [dish] = Meals.list_dishes()
     assert %{name: "Nut roast", prep_minutes: 20, cook_minutes: 60} = dish
-    assert length(Meals.list_dish_ingredients(dish)) == 2
+
+    assert [
+             %{ingredient: %{name: "onion"}, amount: 2.0},
+             %{ingredient: %{name: "Walnuts"}, amount: 200.0, unit: :g}
+           ] = Meals.list_dish_ingredients(dish)
   end
 
   test "course can be chosen for a new dish, but not when to prep", %{conn: conn} do

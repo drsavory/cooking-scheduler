@@ -7,7 +7,7 @@ defmodule CookingSchedulerWeb.SummaryLive do
   use CookingSchedulerWeb, :live_view
 
   alias CookingScheduler.{Duration, Kitchen, Meals, Photos, Planner, Storage}
-  alias CookingScheduler.Meals.Meal
+  alias CookingScheduler.Meals.{Meal, MealDish}
   alias CookingSchedulerWeb.{PhotoGallery, PhotoViewer}
 
   @impl true
@@ -254,7 +254,7 @@ defmodule CookingSchedulerWeb.SummaryLive do
             class="glass pop-in flex flex-col gap-3 rounded-[1.5rem] p-3"
           >
             <div class="flex items-start justify-between gap-2 px-1">
-              <h3 class="min-w-0 truncate font-bold">{r.dish.name}</h3>
+              <h3 class="min-w-0 truncate font-bold">{MealDish.title(r.dish)}</h3>
               <span class={[
                 "shrink-0 text-xs",
                 elem(lateness_label(r.lateness), 1)

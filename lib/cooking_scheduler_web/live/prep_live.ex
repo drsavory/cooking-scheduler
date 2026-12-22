@@ -245,7 +245,7 @@ defmodule CookingSchedulerWeb.PrepLive do
                 event="toggle_ingredients"
                 meal_dish_id={e.dish.id}
               >
-                <span class="font-semibold">{e.dish.name}</span>
+                <span class="font-semibold">{MealDish.title(e.dish)}</span>
                 <span
                   :if={Map.fetch!(@ingredients, e.dish.id) == []}
                   class="block text-sm text-base-content/50"
@@ -278,7 +278,7 @@ defmodule CookingSchedulerWeb.PrepLive do
                       }
                       class="size-3"
                     />
-                    {ingredient_label(di)}
+                    {ingredient_label(di, e.dish.batches)}
                   </span>
                 </span>
               </.tick>
@@ -305,7 +305,7 @@ defmodule CookingSchedulerWeb.PrepLive do
                   event="toggle_prepped"
                   meal_dish_id={e.dish.id}
                 >
-                  <span class="font-semibold">{e.dish.name}</span>
+                  <span class="font-semibold">{MealDish.title(e.dish)}</span>
                   <span class="block text-sm text-base-content/60">
                     {prep_detail(e.dish)}
                   </span>
@@ -338,8 +338,8 @@ defmodule CookingSchedulerWeb.PrepLive do
     """
   end
 
-  defp ingredient_label(di) do
-    case DishIngredient.format(di) do
+  defp ingredient_label(di, batches) do
+    case DishIngredient.format(di, batches) do
       nil -> di.ingredient.name
       amount -> "#{di.ingredient.name} (#{amount})"
     end

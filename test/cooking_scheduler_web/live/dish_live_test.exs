@@ -179,13 +179,20 @@ defmodule CookingSchedulerWeb.DishLiveTest do
 
     {:ok, plan, _} = live(conn, ~p"/meals/#{meal.id}/plan")
 
+    plan |> element("#show-dish-#{dish.id}") |> render_click()
+
     assert has_element?(
              plan,
-             ~s|#view-dish-#{dish.id}[href="/meals/#{meal.id}/dishes/#{dish.id}"]|
+             ~s|#dish-info-page[href="/meals/#{meal.id}/dishes/#{dish.id}"]|
            )
 
     {:ok, cook, _} = live(conn, ~p"/meals/#{meal.id}/cook")
-    assert has_element?(cook, "#details-#{dish.id}-start")
+    cook |> element("#details-#{dish.id}-start") |> render_click()
+
+    assert has_element?(
+             cook,
+             ~s|#dish-info-page[href="/meals/#{meal.id}/dishes/#{dish.id}?from=cook"]|
+           )
   end
 
   test "a bad amount is refused and nothing is saved", %{conn: conn, meal: meal, dish: dish} do
@@ -339,7 +346,7 @@ defmodule CookingSchedulerWeb.DishLiveTest do
   end
 
   describe "faster entry" do
-    test "a pasted list becomes ingredients, with unreadable lines reported", %{
+    test "a pasted list is checked, then becomes ingredients", %{
       conn: conn,
       meal: meal,
       dish: dish
@@ -354,12 +361,27 @@ defmodule CookingSchedulerWeb.DishLiveTest do
       )
       |> render_submit()
 
+      assert Meals.list_dish_ingredients(dish) == []
+      refute has_element?(lv, "#paste-form")
+
+      # cancelling gives the text back
+      lv |> element("#cancel-imported") |> render_click()
+      assert has_element?(lv, "#paste-form textarea", "goose fat")
+      lv |> element("#paste-form") |> render_submit()
+
+      lv
+      |> form("#import-review", imported: %{"2" => %{name: "garlic bulb"}})
+      |> render_submit()
+
+      refute has_element?(lv, "#import-review")
+      refute has_element?(lv, "#paste-form textarea", "goose fat")
+
       names =
         Meals.list_dish_ingredients(dish) |> Enum.map(&{&1.ingredient.name, &1.amount, &1.unit})
 
       assert {"Maris Piper potatoes", 2.5, :kg} in names
       assert {"goose fat", 3.0, :tbsp} in names
-      assert {"bulb of garlic", 1.0, nil} in names
+      assert {"garlic bulb", 1.0, nil} in names
       assert {"sea salt", nil, nil} in names
       refute has_element?(lv, "#ingredient-error")
     end
@@ -384,12 +406,38 @@ defmodule CookingSchedulerWeb.DishLiveTest do
       lv |> element("#import-recipe") |> render_click()
       render_async(lv)
 
-      assert Meals.list_dish_ingredients(dish) |> length() == 2
+      # nothing is added until it's been checked
+      assert Meals.list_dish_ingredients(dish) == []
+
+      refute lv
+             |> form("#import-review", imported: %{"0" => %{name: " "}})
+             |> render_submit() =~ "Added"
+
+      assert has_element?(lv, "#imported-0-error")
+      assert Meals.list_dish_ingredients(dish) == []
+
+      lv
+      |> form("#import-review",
+        imported: %{"0" => %{name: "Cocktail sausages", amount: "14"}, "1" => %{include: "false"}}
+      )
+      |> render_submit()
+
+      refute has_element?(lv, "#import-review")
+
+      assert [%{ingredient: %{name: "Cocktail sausages"}, amount: 14.0}] =
+               Meals.list_dish_ingredients(dish)
+
       updated = Meals.get_meal_dish!(dish.id)
       # prep was blank so it came from the recipe; cook time already set, so it stayed
       assert updated.prep_minutes == 10
       assert updated.cook_minutes == 40
-      assert render(lv) =~ "Imported 2 ingredients"
+
+      # and it can be turned down
+      lv |> element("#import-recipe") |> render_click()
+      render_async(lv)
+      lv |> element("#cancel-imported") |> render_click()
+      refute has_element?(lv, "#import-review")
+      assert length(Meals.list_dish_ingredients(dish)) == 1
     end
   end
 

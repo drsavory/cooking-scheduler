@@ -37,6 +37,7 @@ defmodule CookingSchedulerWeb.ShoppingLive do
     |> assign(:page_title, "Shopping · #{meal.name}")
     |> assign(:meal, meal)
     |> assign(:items, items)
+    |> assign(:lookalikes, items |> Enum.map(& &1.ingredient) |> Meals.lookalikes())
     |> assign(:aisles, aisles)
     |> assign(:staples, staples)
     |> assign(:bought, bought)
@@ -69,6 +70,19 @@ defmodule CookingSchedulerWeb.ShoppingLive do
           do: {:noreply, load(socket)}
         )
     end
+  end
+
+  # A likely typo, e.g. carot and carrot (ADR 0041).
+  def handle_event("resolve_lookalike", params, socket) do
+    %{items: items, lookalikes: lookalikes} = socket.assigns
+
+    socket =
+      case resolve_lookalike(params, Enum.map(items, & &1.ingredient), lookalikes) do
+        :ok -> socket
+        {:error, message} -> put_flash(socket, :error, message)
+      end
+
+    {:noreply, load(socket)}
   end
 
   @impl true
@@ -151,7 +165,7 @@ defmodule CookingSchedulerWeb.ShoppingLive do
           </h2>
           <ul id={"to-buy-#{aisle.category || "none"}"} class="grid gap-2">
             <li :for={row <- aisle.rows} id={"shopping-#{row.ingredient.id}"}>
-              <.row row={row} />
+              <.row row={row} lookalike={@lookalikes[row.ingredient.id]} />
             </li>
           </ul>
         </section>
@@ -167,7 +181,7 @@ defmodule CookingSchedulerWeb.ShoppingLive do
           </button>
           <ul id="cupboard-list" style="display: none" class="mt-2 grid gap-2">
             <li :for={row <- @staples} id={"shopping-#{row.ingredient.id}"}>
-              <.row row={row} />
+              <.row row={row} lookalike={@lookalikes[row.ingredient.id]} />
             </li>
           </ul>
         </section>
@@ -183,7 +197,7 @@ defmodule CookingSchedulerWeb.ShoppingLive do
           </div>
           <ul id="bought" class="grid gap-2">
             <li :for={row <- @bought} id={"shopping-#{row.ingredient.id}"}>
-              <.row row={row} />
+              <.row row={row} lookalike={@lookalikes[row.ingredient.id]} />
             </li>
           </ul>
         </div>
@@ -193,6 +207,7 @@ defmodule CookingSchedulerWeb.ShoppingLive do
   end
 
   attr :row, :map, required: true
+  attr :lookalike, :any, default: nil
 
   defp row(assigns) do
     ~H"""
@@ -232,6 +247,7 @@ defmodule CookingSchedulerWeb.ShoppingLive do
         <.ingredient_filing ingredient={@row.ingredient} id={"file-#{@row.ingredient.id}"} />
       </div>
       <.ingredient_filing_form ingredient={@row.ingredient} id={"file-#{@row.ingredient.id}"} />
+      <.ingredient_lookalike ingredient={@row.ingredient} lookalike={@lookalike} />
     </div>
     """
   end

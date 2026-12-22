@@ -3,6 +3,7 @@ defmodule CookingSchedulerWeb.PlanLive do
 
   alias CookingScheduler.{Duration, Kitchen, Meals, Planner}
   alias CookingScheduler.Meals.{MealDish, Meal}
+  alias CookingSchedulerWeb.DishInfo
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -14,6 +15,7 @@ defmodule CookingSchedulerWeb.PlanLive do
      |> assign(:invalid, %{})
      |> assign(:open, MapSet.new())
      |> assign(:adding, nil)
+     |> assign(:info, nil)
      |> assign(:sizing, nil)
      |> assign(:histories, %{})
      |> assign(:saved_query, "")
@@ -38,6 +40,7 @@ defmodule CookingSchedulerWeb.PlanLive do
     |> assign(:meal_form, to_form(Meals.change_meal(meal), id: "meal"))
     |> assign_plan(dishes, Meal.serve_minutes(meal), kitchen)
     |> assign(:saved, Meals.dishes_not_in(meal))
+    |> DishInfo.refresh()
   end
 
   defp assign_plan(socket, dishes, serve, kitchen) do
@@ -179,6 +182,9 @@ defmodule CookingSchedulerWeb.PlanLive do
   end
 
   # Rows are a one-line summary; tapping one opens its settings (ADR 0026).
+  def handle_event("show_info", %{"id" => id}, socket), do: {:noreply, DishInfo.open(socket, id)}
+  def handle_event("close_info", _params, socket), do: {:noreply, assign(socket, :info, nil)}
+
   def handle_event("toggle_dish", %{"id" => id}, socket) do
     id = String.to_integer(id)
 
@@ -463,7 +469,7 @@ defmodule CookingSchedulerWeb.PlanLive do
                     time: 1200
                   )
                 }
-                aria-label={"Go to #{bar.entry.dish.name}"}
+                aria-label={"Go to #{MealDish.title(bar.entry.dish)}"}
                 class="group absolute cursor-pointer p-px outline-none hover:z-20 focus:z-20"
                 style={"left: #{pct(bar.entry.cook_at - @start, @span)}%; width: #{pct(bar.entry.out_at - bar.entry.cook_at, @span)}%; bottom: #{pct(bar.offset, slot_top(row))}%; height: #{pct(bar.units, slot_top(row))}%"}
               >
@@ -476,12 +482,12 @@ defmodule CookingSchedulerWeb.PlanLive do
                     name="hero-exclamation-triangle-micro"
                     class="size-3.5 shrink-0"
                   />
-                  <span class="truncate">{bar.entry.dish.name}</span>
+                  <span class="truncate">{MealDish.title(bar.entry.dish)}</span>
                   <span
                     :if={row.kind == :oven}
                     class="ml-auto shrink-0 pl-1 text-[10px] font-normal opacity-60"
                   >
-                    {share_label(bar.entry.dish.oven_share)}
+                    {share_label(bar.entry.dish)}
                   </span>
                 </div>
                 <div
@@ -491,13 +497,13 @@ defmodule CookingSchedulerWeb.PlanLive do
                     tip_align(bar.entry.cook_at, bar.entry.out_at, @start, @span)
                   ]}
                 >
-                  <div class="text-sm font-semibold">{bar.entry.dish.name}</div>
+                  <div class="text-sm font-semibold">{MealDish.title(bar.entry.dish)}</div>
                   <div class="mt-0.5 text-xs tabular-nums text-base-content/60">
                     {Duration.clock(Integer.mod(bar.entry.cook_at, 1440))} – {Duration.clock(
                       Integer.mod(bar.entry.out_at, 1440)
                     )}
                     <span :if={row.kind == :oven}>
-                      · {share_label(bar.entry.dish.oven_share)} of the oven
+                      · {share_label(bar.entry.dish)} of the oven
                     </span>
                     <span :if={row.kind == :rings and row.capacity > 1}>
                       · on {bar.entry.resource.name}
@@ -605,7 +611,20 @@ defmodule CookingSchedulerWeb.PlanLive do
     end
   end
 
-  defp share_label(share) do
+  # Several lots show the space they take together (ADR 0044).
+  defp share_label(%{batches: n} = dish) when n > 1 do
+    units = MealDish.oven_units(dish)
+    capacity = MealDish.oven_capacity()
+    g = Integer.gcd(units, capacity)
+
+    cond do
+      units == capacity -> "Whole oven"
+      units > capacity -> "#{round(units / capacity * 100)}%"
+      true -> "#{div(units, g)}/#{div(capacity, g)}"
+    end
+  end
+
+  defp share_label(%{oven_share: share}) do
     Enum.find_value(MealDish.oven_share_options(), "", fn {l, v} ->
       v == (share || :third) && l
     end)
@@ -767,7 +786,7 @@ defmodule CookingSchedulerWeb.PlanLive do
       d.rest_minutes > 0 && "#{Duration.format(d.rest_minutes)} rest",
       MealDish.done_temp_text(d),
       d.method == :oven && d.temp && temp_text({d.temp, d.temp_unit}),
-      d.method == :oven && share_text(d.oven_share),
+      d.method == :oven && share_text(d),
       d.method == :ring && d.ring_size &&
         "#{d.ring_size |> Atom.to_string() |> String.capitalize()} ring"
     ]
@@ -779,11 +798,10 @@ defmodule CookingSchedulerWeb.PlanLive do
   defp prep_when(:morning_of), do: " in the morning"
   defp prep_when(_), do: ""
 
-  defp share_text(share) do
-    case List.keyfind(MealDish.oven_share_options(), share, 1) do
-      {"Whole oven", _} -> "whole oven"
-      {label, _} -> "#{String.downcase(label)} oven"
-      nil -> nil
+  defp share_text(dish) do
+    case share_label(dish) do
+      "Whole oven" -> "whole oven"
+      label -> "#{String.downcase(label)} oven"
     end
   end
 
@@ -807,8 +825,8 @@ defmodule CookingSchedulerWeb.PlanLive do
   attr :fixes, :list, default: []
   attr :open, :boolean, default: false
 
-  # One line per dish: name, what it's set to, and when it happens. Tapping it opens the
-  # settings underneath (ADR 0026).
+  # One line per dish: name, what it's set to, and when it happens. Tapping it shows the dish
+  # (ADR 0047); the chevron opens the settings underneath (ADR 0026).
   defp dish_card(assigns) do
     assigns = assign(assigns, :dish, assigns.entry.dish)
 
@@ -827,11 +845,10 @@ defmodule CookingSchedulerWeb.PlanLive do
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2">
           <button
             type="button"
-            id={"toggle-dish-#{@dish.id}"}
-            phx-click="toggle_dish"
-            phx-value-id={@dish.id}
-            aria-expanded={to_string(@open)}
-            aria-controls={"settings-#{@dish.id}"}
+            id={"show-dish-#{@dish.id}"}
+            phx-click={DishInfo.show(@dish)}
+            aria-haspopup="dialog"
+            title="Ingredients & times"
             class="group flex min-w-0 flex-1 basis-60 cursor-pointer items-center gap-2.5 rounded-lg text-left"
           >
             <span
@@ -841,7 +858,7 @@ defmodule CookingSchedulerWeb.PlanLive do
               <.icon name={method_icon(@dish.method)} class="size-4" />
             </span>
             <span class="min-w-0 flex-1">
-              <span class="block truncate font-semibold leading-tight">{@dish.name}</span>
+              <span class="block truncate font-semibold leading-tight">{MealDish.title(@dish)}</span>
               <span class="block truncate text-xs text-base-content/55">{summary(@dish)}</span>
             </span>
           </button>
@@ -856,8 +873,11 @@ defmodule CookingSchedulerWeb.PlanLive do
           <div class="ml-auto flex items-center">
             <button
               type="button"
+              id={"toggle-dish-#{@dish.id}"}
               phx-click="toggle_dish"
               phx-value-id={@dish.id}
+              aria-expanded={to_string(@open)}
+              aria-controls={"settings-#{@dish.id}"}
               class={["btn btn-xs btn-circle btn-ghost", @open && "text-primary"]}
               aria-label={if(@open, do: "Close #{@dish.name}", else: "Edit #{@dish.name}")}
               title={if(@open, do: "Done", else: "Edit")}
@@ -867,15 +887,6 @@ defmodule CookingSchedulerWeb.PlanLive do
                 class={["size-4 transition-transform duration-200", @open && "rotate-180"]}
               />
             </button>
-            <.link
-              id={"view-dish-#{@dish.id}"}
-              navigate={~p"/meals/#{@dish.meal_id}/dishes/#{@dish.id}"}
-              class="btn btn-xs btn-circle btn-ghost"
-              aria-label={"Details and ingredients for #{@dish.name}"}
-              title="Details & ingredients"
-            >
-              <.icon name="hero-eye" class="size-4" />
-            </.link>
             <.confirm_button
               id={"delete-dish-#{@dish.id}"}
               title={"Remove #{@dish.name} from this meal?"}
@@ -922,6 +933,14 @@ defmodule CookingSchedulerWeb.PlanLive do
         >
           <.field_group label="Dish">
             <.mini f={@form[:name]} label="Name" class="w-full max-w-md" phx-debounce="400" />
+            <.mini
+              f={@form[:batches]}
+              label="Make"
+              type="select"
+              class="w-28"
+              options={MealDish.batch_options()}
+              title="Multiplies the ingredients and oven space for this meal"
+            />
           </.field_group>
 
           <.field_group label="Done when">
@@ -1664,6 +1683,8 @@ defmodule CookingSchedulerWeb.PlanLive do
           </ul>
         <% end %>
       </div>
+
+      <DishInfo.modal :if={@info} info={@info} entries={@entries} />
     </Layouts.app>
     """
   end

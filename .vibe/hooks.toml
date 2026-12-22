@@ -1,0 +1,6 @@
+[[hooks]]
+name = "format-check"
+type = "post_agent"
+command = "mix format --check-formatted"
+timeout = 60.0
+description = "Check Elixir/HEEx formatting after each turn (fail-open: warns on drift)"

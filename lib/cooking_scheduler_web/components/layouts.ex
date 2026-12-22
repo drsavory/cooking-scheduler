@@ -54,6 +54,9 @@ defmodule CookingSchedulerWeb.Layouts do
           <div class="flex items-center gap-2 sm:gap-4">
             <nav class="hidden items-center gap-1 text-sm font-medium sm:flex">
               <.link navigate={~p"/"} class="btn btn-ghost btn-sm rounded-full">Home</.link>
+              <.link navigate={~p"/ingredients"} class="btn btn-ghost btn-sm rounded-full">
+                Ingredients
+              </.link>
             </nav>
             <button
               id="open-search"

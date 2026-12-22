@@ -35,7 +35,7 @@ recipes, not different sizes of one.
 - A sized dish made on the modal's *New dish* tab goes to the weight step rather than into the
   meal with a guessed time.
 - **Inside temperature.** Any dish can have `done_temp` in °C or °F (°C unless said), copied
-  into meals. It is shown in both scales, converted through `UnitConversion`, on the plan row,
+  into meals. It is shown in the scale it was entered in (amended 2026-12-19; it was both), on the plan row,
   on the cook screen's "out" task and in-progress card, and on the dish page.
 - **Variants stay separate dishes.** Gravies and stuffings are separate library dishes grouped
   with tags (`sauce`, or your own like `gravy`). There's no parent/child dish tree.

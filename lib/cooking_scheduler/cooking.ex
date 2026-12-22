@@ -20,7 +20,8 @@ defmodule CookingScheduler.Cooking do
   defmodule Live do
     @moduledoc false
     # Where a dish actually is. phase: :waiting | :cooking | :resting | :ready | :unscheduled
-    defstruct [:entry, :phase, :cook_at, :out_at, :ready_at, :progress]
+    # off_at: when it really comes off the heat, so not before now while it is still on.
+    defstruct [:entry, :phase, :cook_at, :out_at, :off_at, :ready_at, :progress]
   end
 
   # Anything due within this many minutes counts as "now".
@@ -36,7 +37,8 @@ defmodule CookingScheduler.Cooking do
       started = d.cook_started_at
       cook_at = started || (d.cook_done_at && e.cook_at) || max(e.cook_at, now)
       out_at = d.cook_done_at || cook_at + total
-      ready_at = out_at + d.rest_minutes
+      off_at = if started && is_nil(d.cook_done_at), do: max(out_at, now), else: out_at
+      ready_at = ready_at(d, off_at, e.serve_at)
 
       phase =
         cond do
@@ -56,10 +58,28 @@ defmodule CookingScheduler.Cooking do
         phase: phase,
         cook_at: cook_at,
         out_at: out_at,
+        off_at: off_at,
         ready_at: ready_at,
         progress: progress
       }
     end
+  end
+
+  @doc """
+  When a dish off the heat at `off_at` is ready to serve. A rest gives way to the serving time
+  rather than hold dinner up, down to half of what was planned (ADR 0046).
+  """
+  def ready_at(%{rest_minutes: rest}, off_at, serve_at) do
+    least = div(rest + 1, 2)
+    min(off_at + rest, max(off_at + least, serve_at))
+  end
+
+  @doc "How long a dish will rest, when that is less than planned; otherwise nil."
+  def short_rest(%Live{phase: :unscheduled}), do: nil
+
+  def short_rest(%Live{entry: e, off_at: off_at, ready_at: ready_at}) do
+    rest = ready_at - off_at
+    if rest < e.dish.rest_minutes, do: rest
   end
 
   @doc "All dishes with their live status."
@@ -68,6 +88,7 @@ defmodule CookingScheduler.Cooking do
   @doc """
   How far behind the meal is running, in minutes (0 when on time): the most any dish will be
   ready after its own course's serving time (started late, taking longer, or overdue to start).
+  A rest cut short doesn't count until it is under half (`ready_at/3`).
   """
   def behind(lives) do
     lives
