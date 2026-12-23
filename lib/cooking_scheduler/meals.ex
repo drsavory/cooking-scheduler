@@ -141,7 +141,7 @@ defmodule CookingScheduler.Meals do
   end
 
   @copied ~w(name method ring_size oven_share temp temp_unit prep_minutes cook_minutes
-             rest_minutes appliance_id notes prep_steps cook_steps link dish_id serve_offset_minutes prep_day
+             rest_minutes appliance_id notes prep_steps cook_steps link dish_id serve_offset_minutes cook_offset_minutes prep_day
              size_unit minutes_per_size base_minutes size done_temp done_temp_unit batches)a
 
   @doc """

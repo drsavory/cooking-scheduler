@@ -10,9 +10,12 @@ defmodule CookingScheduler.Planner do
   dish's offset: a starter is earlier, a pudding later):
 
       serve  = meal serve + offset
-      out    = serve - rest           (comes out of the oven / off the heat)
+      out    = serve - rest + cook offset (comes out of the oven / off the heat)
       cook   = out - cook             (goes in)
       prep   = cook - prep            (start preparing)
+
+  The meal-specific cook offset moves prep/cook/out without moving the course's
+  serving time (ADR 0050). Actual rest on the Plan graph is main meal serve - out.
   """
 
   alias CookingScheduler.UnitConversion
@@ -252,7 +255,7 @@ defmodule CookingScheduler.Planner do
 
   defp timeline(%MealDish{} = d, meal_serve) do
     serve = meal_serve + (d.serve_offset_minutes || 0)
-    out = serve - d.rest_minutes
+    out = serve - d.rest_minutes + (d.cook_offset_minutes || 0)
     # Only the planned cook time counts here: extra minutes added on the day extend the cook
     # from when it went in (see `Cooking`), and must not drag the start or prep slot earlier.
     cook = out - d.cook_minutes
@@ -274,9 +277,23 @@ defmodule CookingScheduler.Planner do
   @doc "Time on the heat: cooking plus any extra added on the day."
   def total_minutes(%MealDish{} = d), do: d.cook_minutes + d.extra_minutes
 
+  @doc """
+  Signed actual rest from planned cook end to the main Dinner at time (ADR 0050).
+  A negative value means cooking finishes after Dinner at.
+  """
+  def actual_rest_minutes(%Entry{out_at: out_at}, meal_serve), do: meal_serve - out_at
+
   @doc "The latest time anything is served: the meal's serving time or a later course."
   def last_serve(entries, serve_minutes) do
     entries |> Enum.map(& &1.serve_at) |> Enum.max(fn -> serve_minutes end) |> max(serve_minutes)
+  end
+
+  @doc "The latest endpoint Kitchen load must show: any course serve or planned cook end."
+  def last_timeline(entries, serve_minutes) do
+    entries
+    |> Enum.flat_map(&[&1.serve_at, &1.out_at])
+    |> Enum.max(fn -> serve_minutes end)
+    |> max(serve_minutes)
   end
 
   # ---- oven events ------------------------------------------------------------

@@ -136,7 +136,7 @@ defmodule CookingScheduler.MealsTest do
     setup do
       old = meal("Christmas 2025", ~D[2025-12-25])
       {:ok, _} = Meals.update_meal(old, %{serve_at: ~T[14:00:00]})
-      {:ok, d} = Meals.create_meal_dish(old, dish_attrs())
+      {:ok, d} = Meals.create_meal_dish(old, dish_attrs(%{cook_offset_minutes: 20}))
       # progress and ticks from the day itself
       {:ok, d} = Meals.set_prepped(d, true)
       {:ok, d} = Meals.start_cooking(d, 700)
@@ -158,6 +158,7 @@ defmodule CookingScheduler.MealsTest do
                name: "Roast potatoes",
                cook_minutes: 90,
                rest_minutes: 15,
+               cook_offset_minutes: 20,
                notes: "parboil first",
                link: "https://example.com/roasties",
                prepped: false,
@@ -203,6 +204,20 @@ defmodule CookingScheduler.MealsTest do
                Meals.create_dish(%{name: "Hot", method: :oven, temp: 11, temp_unit: :gas_mark})
 
       assert %{temp: ["gas marks go from ¼ to 10"]} = errors_on(changeset)
+    end
+
+    test "cook offsets stay within six hours of the recommended cooking plan" do
+      for offset <- [-360, 0, 360] do
+        attrs = dish_attrs(%{cook_offset_minutes: offset})
+        assert Meals.change_meal_dish(%MealDish{}, attrs).valid?
+      end
+
+      for offset <- [-361, 361] do
+        attrs = dish_attrs(%{cook_offset_minutes: offset})
+
+        assert %{cook_offset_minutes: ["keep cooking within 6 hours of its recommended time"]} =
+                 errors_on(Meals.change_meal_dish(%MealDish{}, attrs))
+      end
     end
 
     test "recipe links can be web addresses or plain text, never scripts" do

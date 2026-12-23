@@ -261,6 +261,28 @@ html.kitchen-big {
   font-size: 19px;
 }
 
+/* Kitchen load dragging (ADR 0049). Only the cook bar is a pointer target. */
+.kitchen-load-drag-source { opacity: 0.35; }
+.kitchen-load-dragging [role="tooltip"] { display: none !important; }
+.kitchen-load-drag-ghost {
+  position: fixed;
+  z-index: 1000;
+  margin: 0;
+  pointer-events: none !important;
+  opacity: 0.9;
+  box-shadow: 0 12px 30px -8px var(--glass-shadow);
+  transform: rotate(1deg);
+}
+.kitchen-load-drop-available {
+  background-color: color-mix(in oklab, var(--color-primary) 5%, var(--color-base-200));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-primary) 25%, transparent);
+}
+.kitchen-load-drop-target {
+  background-color: color-mix(in oklab, var(--color-primary) 12%, var(--color-base-200));
+  box-shadow: inset 0 0 0 2px var(--color-primary);
+}
+.kitchen-load-dragging [data-drag-bar] { cursor: grabbing; }
+
 /* The run sheet prints as a plain list. */
 @media print {
   .aurora,

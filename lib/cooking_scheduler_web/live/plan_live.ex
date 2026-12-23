@@ -59,7 +59,8 @@ defmodule CookingSchedulerWeb.PlanLive do
     |> assign(:fixes, fixes)
     |> assign(:load, Planner.load(entries, kitchen))
     |> assign(:oven_events, Planner.oven_events(entries, kitchen))
-    |> assign(:serve, Planner.last_serve(entries, serve))
+    |> assign(:dinner_serve, serve)
+    |> assign(:serve, Planner.last_timeline(entries, serve))
   end
 
   # The plan reads like the day: rows in the order you start them, split into parts of the day
@@ -201,6 +202,39 @@ defmodule CookingSchedulerWeb.PlanLive do
     {:noreply, update(socket, :open, &MapSet.put(&1, id))}
   end
 
+  # Drag a dish on the Kitchen load graph (ADR 0049). Horizontal movement shifts
+  # prep/cook/out while serving stays fixed; vertical movement pins its appliance.
+  def handle_event("move_dish", params, socket) do
+    with {:ok, dish_id} <- event_integer(params["id"]),
+         {:ok, delta} <- event_integer(Map.get(params, "delta_minutes", 0)),
+         {:ok, dish} <- meal_dish(socket, dish_id),
+         {:ok, appliance} <- move_appliance(dish, params["appliance_id"], socket.assigns.kitchen) do
+      attrs = %{}
+
+      attrs =
+        if delta == 0,
+          do: attrs,
+          else: Map.put(attrs, :cook_offset_minutes, (dish.cook_offset_minutes || 0) + delta)
+
+      attrs =
+        if appliance && appliance.id != dish.appliance_id,
+          do: Map.put(attrs, :appliance_id, appliance.id),
+          else: attrs
+
+      if attrs == %{} do
+        {:noreply, socket}
+      else
+        case Meals.update_meal_dish(dish, attrs) do
+          {:ok, _} -> {:noreply, load(socket)}
+          {:error, _} -> {:noreply, put_flash(socket, :error, "Couldn't move #{dish.name}")}
+        end
+      end
+    else
+      # A stale or malformed drag is a no-op, not a LiveView crash.
+      _ -> {:noreply, socket}
+    end
+  end
+
   # A planner suggestion, applied to the dish (ADR 0020).
   def handle_event("apply_fix", %{"dish" => id, "index" => index}, socket) do
     id = String.to_integer(id)
@@ -307,6 +341,46 @@ defmodule CookingSchedulerWeb.PlanLive do
      |> load()}
   end
 
+  defp event_integer(value) when is_integer(value), do: {:ok, value}
+
+  defp event_integer(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {integer, ""} -> {:ok, integer}
+      _ -> :error
+    end
+  end
+
+  defp event_integer(_value), do: :error
+
+  defp meal_dish(socket, dish_id) do
+    socket.assigns.meal
+    |> Meals.list_meal_dishes()
+    |> Enum.find(&(&1.id == dish_id))
+    |> case do
+      nil -> :error
+      dish -> {:ok, dish}
+    end
+  end
+
+  defp move_appliance(_dish, value, _kitchen) when value in [nil, ""], do: {:ok, nil}
+
+  defp move_appliance(dish, value, kitchen) do
+    with {:ok, appliance_id} <- event_integer(value),
+         appliance when not is_nil(appliance) <- Enum.find(kitchen, &(&1.id == appliance_id)),
+         true <- compatible_method?(dish.method, appliance.kind) do
+      {:ok, appliance}
+    else
+      _ -> :error
+    end
+  end
+
+  defp compatible_method?(:oven, :oven), do: true
+  defp compatible_method?(:appliance, :other), do: true
+  defp compatible_method?(_method, _kind), do: false
+
+  defp load_row_appliance_id(%{kind: :rings}), do: nil
+  defp load_row_appliance_id(%{appliances: [appliance | _]}), do: appliance.id
+
   # A typed weight: "5.2", "5,2" or "5". Anything else, or out of range, is an error.
   defp parse_size(text) when is_binary(text) do
     case text |> String.trim() |> String.replace(",", ".") |> Float.parse() do
@@ -368,6 +442,7 @@ defmodule CookingSchedulerWeb.PlanLive do
 
   attr :load, :list, required: true
   attr :serve, :integer, required: true
+  attr :dinner_serve, :integer, required: true
   attr :events, :list, default: []
 
   # One block per appliance, split into slots: each dish gets its own bar across its time on the heat.
@@ -388,12 +463,14 @@ defmodule CookingSchedulerWeb.PlanLive do
     ~H"""
     <section
       id="kitchen-load"
+      phx-hook=".KitchenLoadDrag"
+      data-span={@span}
       class="pop-in mt-5 rounded-2xl border border-base-300 bg-base-100/90 p-4 shadow-sm backdrop-blur"
     >
       <div class="mb-2 flex flex-wrap items-baseline justify-between gap-x-4">
         <h2 class="text-sm font-semibold">Kitchen load</h2>
         <p class="text-xs text-base-content/60">
-          Each dish has its own bar for its time on the heat. Dashed boxes are free oven space; a longer rest frees the oven sooner.
+          Drag dishes to move them in time or between compatible appliances. Actual rest to Dinner at is shown on each bar; dashed boxes are free oven space.
         </p>
       </div>
 
@@ -421,7 +498,10 @@ defmodule CookingSchedulerWeb.PlanLive do
           </div>
           <div
             id={"load-#{row.id}"}
-            class="relative rounded-lg bg-base-200 p-1"
+            data-load-row="true"
+            data-row-kind={row.kind}
+            data-appliance-id={load_row_appliance_id(row)}
+            class="relative rounded-lg bg-base-200 p-1 transition-[background-color,box-shadow] duration-150"
           >
             <span
               :for={t <- @hours}
@@ -430,6 +510,7 @@ defmodule CookingSchedulerWeb.PlanLive do
             ></span>
             <div
               id={"load-#{row.id}-slots"}
+              data-track="true"
               class="relative"
               style={"height: #{slot_height(row)}rem"}
             >
@@ -470,13 +551,20 @@ defmodule CookingSchedulerWeb.PlanLive do
                   )
                 }
                 aria-label={"Go to #{MealDish.title(bar.entry.dish)}"}
-                class="group absolute cursor-pointer p-px outline-none hover:z-20 focus:z-20"
+                draggable="false"
+                data-drag-bar="true"
+                data-dish-id={bar.entry.dish.id}
+                data-method={bar.entry.dish.method}
+                class="group absolute z-10 cursor-grab touch-none select-none p-px outline-none hover:z-20 focus:z-20 active:cursor-grabbing"
                 style={"left: #{pct(bar.entry.cook_at - @start, @span)}%; width: #{pct(bar.entry.out_at - bar.entry.cook_at, @span)}%; bottom: #{pct(bar.offset, slot_top(row))}%; height: #{pct(bar.units, slot_top(row))}%"}
               >
-                <div class={[
-                  "flex h-full items-center gap-1 overflow-hidden rounded-md border px-1.5 text-xs font-medium shadow-sm transition duration-150 group-hover:-translate-y-px group-hover:shadow-md group-focus:ring-2 group-focus:ring-primary/40",
-                  bar_color(row, bar)
-                ]}>
+                <div
+                  data-drag-visual="true"
+                  class={[
+                    "pointer-events-none flex h-full items-center gap-1 overflow-hidden rounded-md border px-1.5 text-xs font-medium shadow-sm transition duration-150 group-hover:-translate-y-px group-hover:shadow-md group-focus:ring-2 group-focus:ring-primary/40",
+                    bar_color(row, bar)
+                  ]}
+                >
                   <.icon
                     :if={bar.over?}
                     name="hero-exclamation-triangle-micro"
@@ -484,8 +572,18 @@ defmodule CookingSchedulerWeb.PlanLive do
                   />
                   <span class="truncate">{MealDish.title(bar.entry.dish)}</span>
                   <span
+                    :if={Planner.actual_rest_minutes(bar.entry, @dinner_serve) > 0}
+                    class="ml-auto shrink-0 pl-1 text-[10px] font-normal opacity-70"
+                    data-rest-label="true"
+                  >
+                    {Duration.format(Planner.actual_rest_minutes(bar.entry, @dinner_serve))} rest
+                  </span>
+                  <span
                     :if={row.kind == :oven}
-                    class="ml-auto shrink-0 pl-1 text-[10px] font-normal opacity-60"
+                    class={[
+                      "shrink-0 pl-1 text-[10px] font-normal opacity-60",
+                      Planner.actual_rest_minutes(bar.entry, @dinner_serve) <= 0 && "ml-auto"
+                    ]}
                   >
                     {share_label(bar.entry.dish)}
                   </span>
@@ -508,6 +606,23 @@ defmodule CookingSchedulerWeb.PlanLive do
                     <span :if={row.kind == :rings and row.capacity > 1}>
                       · on {bar.entry.resource.name}
                     </span>
+                  </div>
+                  <div
+                    :if={
+                      bar.entry.dish.rest_minutes > 0 or
+                        Planner.actual_rest_minutes(bar.entry, @dinner_serve) != 0
+                    }
+                    class="mt-1.5 text-xs text-base-content/60"
+                    data-rest-detail="true"
+                  >
+                    {actual_rest_description(bar.entry, @dinner_serve)}
+                  </div>
+                  <div
+                    :if={bar.entry.dish.rest_minutes > 0}
+                    class="mt-1 text-xs text-base-content/60"
+                    data-recommended-rest="true"
+                  >
+                    Recommended rest {Duration.format(bar.entry.dish.rest_minutes)}
                   </div>
                   <div :if={bar.over?} class="mt-1.5 text-xs font-semibold text-error">
                     {if row.kind == :oven,
@@ -547,8 +662,298 @@ defmodule CookingSchedulerWeb.PlanLive do
           </span>
         </span>
       </div>
+
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".KitchenLoadDrag">
+        export default {
+          mounted() {
+            this.drag = null
+            this.suppressClick = null
+            this.connected = this.liveSocket.isConnected()
+            this.onPointerDown = this.onPointerDown.bind(this)
+            this.onWindowPointerDown = this.onWindowPointerDown.bind(this)
+            this.onPointerMove = this.onPointerMove.bind(this)
+            this.onPointerUp = this.onPointerUp.bind(this)
+            this.onPointerCancel = this.onPointerCancel.bind(this)
+            this.onLostPointerCapture = this.onLostPointerCapture.bind(this)
+            this.onKeyDown = this.onKeyDown.bind(this)
+            this.onBlur = this.onBlur.bind(this)
+            this.onClick = this.onClick.bind(this)
+            this.onDragStart = this.onDragStart.bind(this)
+            this.el.addEventListener("pointerdown", this.onPointerDown)
+            this.el.addEventListener("dragstart", this.onDragStart)
+            window.addEventListener("pointerdown", this.onWindowPointerDown, true)
+            window.addEventListener("pointermove", this.onPointerMove, {passive: false})
+            window.addEventListener("pointerup", this.onPointerUp)
+            window.addEventListener("pointercancel", this.onPointerCancel)
+            window.addEventListener("keydown", this.onKeyDown)
+            window.addEventListener("blur", this.onBlur)
+            window.addEventListener("click", this.onClick, true)
+          },
+
+          updated() {
+            // Never retain a bar, row, or pointer capture across a server patch.
+            if(this.drag) this.cancelDrag(false)
+          },
+
+          disconnected() {
+            this.connected = false
+            this.cancelDrag(false)
+          },
+
+          reconnected() {
+            this.connected = true
+            this.suppressClick = null
+          },
+
+          destroyed() {
+            this.connected = false
+            this.cancelDrag(false)
+            this.suppressClick = null
+            this.el.removeEventListener("pointerdown", this.onPointerDown)
+            this.el.removeEventListener("dragstart", this.onDragStart)
+            window.removeEventListener("pointerdown", this.onWindowPointerDown, true)
+            window.removeEventListener("pointermove", this.onPointerMove)
+            window.removeEventListener("pointerup", this.onPointerUp)
+            window.removeEventListener("pointercancel", this.onPointerCancel)
+            window.removeEventListener("keydown", this.onKeyDown)
+            window.removeEventListener("blur", this.onBlur)
+            window.removeEventListener("click", this.onClick, true)
+          },
+
+          onWindowPointerDown(_event) {
+            // A new pointer sequence never inherits an earlier drag's click
+            // suppression, even if the earlier release was outside the window.
+            this.suppressClick = null
+          },
+
+          onPointerDown(event) {
+            if(event.button !== 0 || event.isPrimary === false || this.drag || !this.connected) return
+            const target = event.target
+            const source = target && target.closest ? target.closest("[data-drag-bar]") : null
+            if(!source || !this.el.contains(source)) return
+            const row = source.closest("[data-load-row]")
+            const track = row && row.querySelector("[data-track]")
+            const visual = source.querySelector("[data-drag-visual]")
+            const rect = visual && visual.getBoundingClientRect()
+            const span = Number(this.el.dataset.span)
+            if(!row || !track || !rect || rect.width <= 0 || !Number.isFinite(span) || span <= 0) return
+
+            this.suppressClick = null
+            this.drag = {
+              source, row, track, visual, span,
+              pointerId: event.pointerId,
+              startX: event.clientX, startY: event.clientY,
+              x: event.clientX, y: event.clientY,
+              offsetX: event.clientX - rect.left,
+              offsetY: event.clientY - rect.top,
+              delta: 0, target: row, active: false, ghost: null, captured: false
+            }
+            source.addEventListener("lostpointercapture", this.onLostPointerCapture)
+            // Capture immediately, not only after the movement threshold. This
+            // guarantees that a release outside the window still reaches us.
+            try {
+              source.setPointerCapture(event.pointerId)
+              this.drag.captured = true
+            } catch(_e) {}
+          },
+
+          onPointerMove(event) {
+            const drag = this.drag
+            if(!drag || event.pointerId !== drag.pointerId) return
+            if(event.pointerType === "mouse" && event.buttons === 0) {
+              this.cancelDrag(false)
+              return
+            }
+            drag.x = event.clientX
+            drag.y = event.clientY
+
+            if(!drag.active) {
+              if(Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 5) return
+              const rect = drag.visual.getBoundingClientRect()
+              if(rect.width <= 0 || drag.track.getBoundingClientRect().width <= 0) {
+                this.cancelDrag(false)
+                return
+              }
+              drag.active = true
+              this.makeGhost(drag, rect)
+              this.el.classList.add("kitchen-load-dragging")
+              drag.source.classList.add("kitchen-load-drag-source")
+              this.rows().forEach(row => {
+                if(this.compatible(drag, row)) row.classList.add("kitchen-load-drop-available")
+              })
+            }
+
+            event.preventDefault()
+            this.updateDrag(drag)
+          },
+
+          onPointerUp(event) {
+            const drag = this.drag
+            if(!drag || event.pointerId !== drag.pointerId) return
+            if(!drag.active) {
+              this.cleanupDrag()
+              return
+            }
+
+            event.preventDefault()
+            drag.x = event.clientX
+            drag.y = event.clientY
+            this.updateDrag(drag)
+            this.suppressClick = {pointerId: drag.pointerId}
+            const target = drag.target
+            const changedRow = target && target !== drag.row
+            const delta = drag.delta
+            const id = drag.source.dataset.dishId
+            this.cleanupDrag()
+
+            if(!target || (!changedRow && delta === 0)) return
+            const payload = {
+              id: String(id),
+              delta_minutes: String(delta),
+              appliance_id: changedRow ? String(target.dataset.applianceId || "") : ""
+            }
+            if(!this.connected || !this.liveSocket.isConnected()) return
+            // The source bar is never optimistically moved, so a failed push
+            // leaves the saved plan visible. Always handle the rejection.
+            try {
+              const push = this.pushEvent("move_dish", payload)
+              if(push && typeof push.catch === "function") push.catch(() => {})
+            } catch(_e) {}
+          },
+
+          onPointerCancel(event) {
+            const suppression = this.suppressClick
+            if(suppression && suppression.pointerId === event.pointerId) {
+              suppression.waitingForRelease = false
+            }
+            if(this.drag && event.pointerId === this.drag.pointerId) this.cancelDrag(false)
+          },
+
+          onLostPointerCapture(event) {
+            if(this.drag && event.pointerId === this.drag.pointerId) this.cancelDrag(false)
+          },
+
+          onKeyDown(event) {
+            if(event.key === "Escape" && this.drag) {
+              event.preventDefault()
+              this.cancelDrag(true)
+            }
+          },
+
+          onBlur() { this.cancelDrag(false) },
+
+          onClick(event) {
+            const suppression = this.suppressClick
+            if(!suppression) return
+            if(event.pointerId !== undefined && event.pointerId !== suppression.pointerId) return
+            this.suppressClick = null
+            event.preventDefault()
+            event.stopPropagation()
+          },
+
+          onDragStart(event) {
+            const target = event.target
+            if(target && target.closest && target.closest("[data-drag-bar]")) event.preventDefault()
+          },
+
+          rows() { return Array.from(this.el.querySelectorAll("[data-load-row]")) },
+
+          compatible(drag, row) {
+            if(row === drag.row) return true
+            if(!row.dataset.applianceId) return false
+            const method = drag.source.dataset.method
+            const kind = row.dataset.rowKind
+            return (method === "oven" && kind === "oven") ||
+              (method === "appliance" && kind === "other")
+          },
+
+          rowAt(x, y) {
+            const element = document.elementFromPoint(x, y)
+            const row = element && element.closest ? element.closest("[data-load-row]") : null
+            return row && this.el.contains(row) ? row : null
+          },
+
+          updateDrag(drag) {
+            const width = drag.track.getBoundingClientRect().width
+            if(width <= 0) return
+            const minutes = (drag.x - drag.startX) / width * drag.span
+            drag.delta = Math.round(minutes / 5) * 5
+            const row = this.rowAt(drag.x, drag.y)
+            drag.target = row && this.compatible(drag, row) ? row : null
+            this.rows().forEach(row => {
+              row.classList.toggle("kitchen-load-drop-target", row === drag.target)
+            })
+            this.positionGhost(drag)
+          },
+
+          makeGhost(drag, rect) {
+            const ghost = drag.visual.cloneNode(true)
+            ghost.removeAttribute("data-drag-visual")
+            ghost.removeAttribute("id")
+            ghost.querySelectorAll("[id]").forEach(element => element.removeAttribute("id"))
+            ghost.setAttribute("aria-hidden", "true")
+            ghost.classList.add("kitchen-load-drag-ghost")
+            ghost.style.width = `${rect.width}px`
+            ghost.style.height = `${rect.height}px`
+            drag.ghost = ghost
+            this.positionGhost(drag)
+            document.body.appendChild(ghost)
+          },
+
+          positionGhost(drag) {
+            if(!drag.ghost) return
+            drag.ghost.style.left = `${drag.x - drag.offsetX}px`
+            drag.ghost.style.top = `${drag.y - drag.offsetY}px`
+          },
+
+          cancelDrag(waitingForRelease) {
+            const drag = this.drag
+            if(!drag) return
+            if(drag.active) {
+              this.suppressClick = {pointerId: drag.pointerId, waitingForRelease}
+            }
+            this.cleanupDrag()
+          },
+
+          cleanupDrag() {
+            const drag = this.drag
+            this.drag = null
+            if(!drag) return
+            drag.source.removeEventListener("lostpointercapture", this.onLostPointerCapture)
+            if(drag.ghost) drag.ghost.remove()
+            drag.source.classList.remove("kitchen-load-drag-source")
+            try {
+              if(drag.captured && drag.source.hasPointerCapture(drag.pointerId)) {
+                drag.source.releasePointerCapture(drag.pointerId)
+              }
+            } catch(_e) {}
+            this.el.classList.remove("kitchen-load-dragging")
+            this.rows().forEach(row => {
+              row.classList.remove("kitchen-load-drop-available", "kitchen-load-drop-target")
+            })
+          }
+        }
+      </script>
     </section>
     """
+  end
+
+  # `rest_minutes` is the dish's recommendation; Planner calculates the actual gap.
+  defp actual_rest_description(%{out_at: out_at} = entry, dinner_serve) do
+    minutes = Planner.actual_rest_minutes(entry, dinner_serve)
+    out = Duration.clock(Integer.mod(out_at, 1440))
+    dinner = Duration.clock(Integer.mod(dinner_serve, 1440))
+
+    cond do
+      minutes > 0 ->
+        "Actual rest #{Duration.format(minutes)} · #{out}–#{dinner} (Dinner at)"
+
+      minutes == 0 ->
+        "No rest · finishes at Dinner at (#{dinner})"
+
+      true ->
+        "Finishes #{Duration.format(-minutes)} after Dinner at (#{dinner})"
+    end
   end
 
   defp pct(minutes, span), do: Float.round(minutes / span * 100, 2)
@@ -727,11 +1132,15 @@ defmodule CookingSchedulerWeb.PlanLive do
 
   defp step(assigns) do
     ~H"""
-    <span class={[
-      "inline-flex items-baseline gap-1 rounded-full px-2 py-0.5 text-xs",
-      @strong && "bg-primary/10 text-primary",
-      !@strong && "bg-base-200"
-    ]}>
+    <span
+      class={[
+        "inline-flex items-baseline gap-1 rounded-full px-2 py-0.5 text-xs",
+        @strong && "bg-primary/10 text-primary",
+        !@strong && "bg-base-200"
+      ]}
+      data-timeline-step={@label}
+      data-time={@time}
+    >
       <span class="uppercase tracking-wide opacity-60">{@label}</span>
       <span class="font-semibold tabular-nums">{Duration.clock(@time)}</span>
     </span>
@@ -750,11 +1159,13 @@ defmodule CookingSchedulerWeb.PlanLive do
       <.step label={start_label(@entry.dish.method)} time={@entry.cook_at} strong />
       <.step
         label={
-          if @entry.dish.rest_minutes > 0, do: out_label(@entry.dish.method), else: "Out & serve"
+          if @entry.out_at != @entry.serve_at,
+            do: out_label(@entry.dish.method),
+            else: "Out & serve"
         }
         time={@entry.out_at}
       />
-      <.step :if={@entry.dish.rest_minutes > 0} label="Serve" time={@entry.serve_at} />
+      <.step :if={@entry.out_at != @entry.serve_at} label="Serve" time={@entry.serve_at} />
       <span
         :if={@entry.dish.serve_offset_minutes != 0}
         class="badge badge-info badge-soft badge-sm"
@@ -1639,6 +2050,7 @@ defmodule CookingSchedulerWeb.PlanLive do
         :if={Enum.any?(@load, &(&1.slots != []))}
         load={@load}
         serve={@serve}
+        dinner_serve={@dinner_serve}
         events={@oven_events}
       />
 

@@ -309,6 +309,40 @@ defmodule CookingScheduler.PlannerTest do
     end
   end
 
+  describe "cook offsets" do
+    test "dragging moves prep, cooking and out without moving serving or recommended rest" do
+      d =
+        dish(1,
+          prep_minutes: 60,
+          cook_minutes: 270,
+          rest_minutes: 120,
+          serve_offset_minutes: -45,
+          cook_offset_minutes: 30
+        )
+
+      [e] = Planner.plan([d], @serve, [oven(1, "Oven")])
+
+      assert e.serve_at == @serve - 45
+      assert e.out_at == @serve - 45 - 120 + 30
+      assert e.cook_at == e.out_at - 270
+      assert e.prep_at == e.cook_at - 60
+      assert e.dish.rest_minutes == 120
+      assert e.dish.serve_offset_minutes == -45
+      assert Planner.actual_rest_minutes(e, @serve) == 135
+    end
+
+    test "the graph endpoint includes a cook end after the last serving time" do
+      d = dish(1, rest_minutes: 0, cook_offset_minutes: 45)
+      [e] = Planner.plan([d], @serve, [oven(1, "Oven")])
+
+      assert e.serve_at == @serve
+      assert e.out_at == @serve + 45
+      assert Planner.last_serve([e], @serve) == @serve
+      assert Planner.last_timeline([e], @serve) == @serve + 45
+      assert Planner.actual_rest_minutes(e, @serve) == -45
+    end
+  end
+
   describe "oven events" do
     test "preheat before the first dish, then a change when a hotter dish goes in later" do
       o = %{oven(1, "Main") | preheat_minutes: 20}

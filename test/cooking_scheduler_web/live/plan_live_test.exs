@@ -7,12 +7,12 @@ defmodule CookingSchedulerWeb.PlanLiveTest do
 
   setup do
     {:ok, left} = Kitchen.add_oven(:gas_mark)
-    {:ok, _right} = Kitchen.add_oven(:gas_mark)
+    {:ok, right} = Kitchen.add_oven(:gas_mark)
     for size <- [:medium, :medium, :large], do: {:ok, _} = Kitchen.adjust_rings(size, 1)
     {:ok, grill} = Kitchen.add_other("Grill")
     {:ok, _} = Kitchen.add_other("Slow cooker")
     {:ok, meal} = Meals.create_meal(%{name: "Christmas 2026"})
-    %{left: left, grill: grill, meal: meal, path: ~p"/meals/#{meal.id}/plan"}
+    %{left: left, right: right, grill: grill, meal: meal, path: ~p"/meals/#{meal.id}/plan"}
   end
 
   defp dishes(meal), do: Meals.list_meal_dishes(meal)
@@ -271,6 +271,326 @@ defmodule CookingSchedulerWeb.PlanLiveTest do
     # Clicking again keeps it open rather than toggling it shut.
     lv |> element("#load-bar-#{id}") |> render_click()
     refute has_element?(lv, "#settings-#{id}.hidden")
+  end
+
+  describe "dragging dishes on the kitchen load" do
+    setup %{meal: meal} do
+      {:ok, dish} =
+        Meals.create_meal_dish(meal, %{
+          name: "Roast",
+          method: :oven,
+          temp: 6,
+          temp_unit: :gas_mark,
+          cook_minutes: 60,
+          rest_minutes: 30
+        })
+
+      %{dish: dish}
+    end
+
+    test "horizontal hook events move cooking without moving serving or pinning an automatic oven",
+         %{
+           conn: conn,
+           path: path,
+           dish: dish
+         } do
+      {:ok, lv, _} = live(conn, path)
+      assert Meals.get_meal_dish!(dish.id).appliance_id == nil
+
+      render_hook(lv, "move_dish", %{"id" => dish.id, "delta_minutes" => 15})
+
+      assert %{cook_offset_minutes: 15, serve_offset_minutes: 0, appliance_id: nil} =
+               Meals.get_meal_dish!(dish.id)
+
+      render_hook(lv, "move_dish", %{
+        "id" => to_string(dish.id),
+        "delta_minutes" => "-5",
+        "appliance_id" => ""
+      })
+
+      assert %{cook_offset_minutes: 10, serve_offset_minutes: 0, appliance_id: nil} =
+               Meals.get_meal_dish!(dish.id)
+    end
+
+    test "a dish can be dropped on another oven", %{
+      conn: conn,
+      path: path,
+      dish: dish,
+      right: right
+    } do
+      {:ok, lv, _} = live(conn, path)
+
+      render_hook(lv, "move_dish", %{
+        "id" => to_string(dish.id),
+        "delta_minutes" => "0",
+        "appliance_id" => to_string(right.id)
+      })
+
+      assert %{appliance_id: appliance_id, cook_offset_minutes: 0, serve_offset_minutes: 0} =
+               Meals.get_meal_dish!(dish.id)
+
+      assert appliance_id == right.id
+    end
+
+    test "an appliance dish can be dropped on another compatible appliance", %{
+      conn: conn,
+      path: path,
+      meal: meal,
+      grill: grill
+    } do
+      slow_cooker = Kitchen.list_appliances() |> Enum.find(&(&1.name == "Slow cooker"))
+
+      {:ok, dish} =
+        Meals.create_meal_dish(meal, %{
+          name: "Sprouts",
+          method: :appliance,
+          appliance_id: grill.id,
+          cook_minutes: 30
+        })
+
+      {:ok, lv, _} = live(conn, path)
+
+      render_hook(lv, "move_dish", %{
+        "id" => dish.id,
+        "delta_minutes" => 5,
+        "appliance_id" => slow_cooker.id
+      })
+
+      assert %{
+               appliance_id: appliance_id,
+               cook_offset_minutes: 5,
+               serve_offset_minutes: 0
+             } = Meals.get_meal_dish!(dish.id)
+
+      assert appliance_id == slow_cooker.id
+    end
+
+    test "a drag beyond the cook offset limit is rejected without changing the dish", %{
+      conn: conn,
+      path: path,
+      dish: dish
+    } do
+      {:ok, lv, _} = live(conn, path)
+
+      render_hook(lv, "move_dish", %{
+        "id" => dish.id,
+        "delta_minutes" => 361,
+        "appliance_id" => ""
+      })
+
+      assert %{cook_offset_minutes: 0, serve_offset_minutes: 0} =
+               Meals.get_meal_dish!(dish.id)
+
+      assert has_element?(lv, "#flash-error", "Couldn't move Roast")
+    end
+
+    test "incompatible malformed and stale events are harmless no-ops", %{
+      conn: conn,
+      path: path,
+      dish: dish,
+      grill: grill
+    } do
+      {:ok, lv, _} = live(conn, path)
+      original = Meals.get_meal_dish!(dish.id)
+
+      for params <- [
+            %{"id" => dish.id, "delta_minutes" => "not-a-number"},
+            %{"id" => "not-an-id", "delta_minutes" => 10},
+            %{"id" => dish.id, "delta_minutes" => 10, "appliance_id" => grill.id},
+            %{"id" => dish.id, "delta_minutes" => 10, "appliance_id" => "missing"},
+            %{"id" => 0, "delta_minutes" => 10}
+          ] do
+        render_hook(lv, "move_dish", params)
+        assert Meals.get_meal_dish!(dish.id) == original
+      end
+    end
+
+    test "a dish from another meal cannot be moved through this screen", %{
+      conn: conn,
+      path: path,
+      meal: meal,
+      dish: dish
+    } do
+      {:ok, other_meal} = Meals.create_meal(%{name: "Other meal"})
+
+      {:ok, other_dish} =
+        Meals.create_meal_dish(other_meal, %{
+          name: "Other roast",
+          method: :oven,
+          temp: 6,
+          temp_unit: :gas_mark,
+          cook_minutes: 60
+        })
+
+      {:ok, lv, _} = live(conn, path)
+
+      render_hook(lv, "move_dish", %{
+        "id" => other_dish.id,
+        "delta_minutes" => 30,
+        "appliance_id" => ""
+      })
+
+      assert %{cook_offset_minutes: 0, serve_offset_minutes: 0} =
+               Meals.get_meal_dish!(other_dish.id)
+
+      assert Enum.map(dishes(meal), & &1.id) == [dish.id]
+
+      assert %{cook_offset_minutes: 0, serve_offset_minutes: 0} =
+               Meals.get_meal_dish!(dish.id)
+    end
+
+    test "actual rest is labelled on the cook bar without adding a rest track or tail", %{
+      conn: conn,
+      path: path,
+      dish: dish
+    } do
+      {:ok, lv, _} = live(conn, path)
+
+      assert has_element?(lv, "#load-bar-#{dish.id}[data-drag-bar='true']")
+      assert has_element?(lv, "#load-bar-#{dish.id} [data-rest-label]", "30m rest")
+      assert has_element?(lv, "#load-bar-#{dish.id} [data-rest-detail]", "Actual rest 30m")
+      assert has_element?(lv, "#load-bar-#{dish.id} [data-rest-detail]", "Dinner at")
+
+      assert has_element?(
+               lv,
+               "#load-bar-#{dish.id} [data-recommended-rest]",
+               "Recommended rest 30m"
+             )
+
+      refute has_element?(lv, "[data-rest-tail]")
+      refute has_element?(lv, "#load-rest-#{dish.id}")
+    end
+
+    test "actual rest runs from cook end to the main dinner, not the course serve", %{
+      conn: conn,
+      path: path,
+      meal: meal
+    } do
+      {:ok, pudding} =
+        Meals.create_meal_dish(meal, %{
+          name: "Pudding",
+          method: :oven,
+          temp: 6,
+          temp_unit: :gas_mark,
+          cook_minutes: 60,
+          rest_minutes: 120,
+          serve_offset_minutes: 60
+        })
+
+      {:ok, lv, _} = live(conn, path)
+
+      # Course serve is 14:30 and the recommended rest is 2h, so cook ends at
+      # 12:30. The actual gap to the main 13:30 dinner is therefore 1h.
+      assert has_element?(lv, "#load-bar-#{pudding.id} [data-rest-label]", "1h rest")
+
+      assert has_element?(
+               lv,
+               "#load-bar-#{pudding.id} [data-rest-detail]",
+               "12:30–13:30 (Dinner at)"
+             )
+
+      assert has_element?(
+               lv,
+               "#load-bar-#{pudding.id} [data-recommended-rest]",
+               "Recommended rest 2h"
+             )
+    end
+
+    test "actual rest changes after a horizontal move while serving and the recommendation stay",
+         %{
+           conn: conn,
+           path: path,
+           dish: dish
+         } do
+      {:ok, lv, _} = live(conn, path)
+
+      render_hook(lv, "move_dish", %{
+        "id" => dish.id,
+        "delta_minutes" => 15,
+        "appliance_id" => ""
+      })
+
+      assert has_element?(lv, "#load-bar-#{dish.id} [data-rest-label]", "15m rest")
+
+      assert %{cook_offset_minutes: 15, serve_offset_minutes: 0, rest_minutes: 30} =
+               Meals.get_meal_dish!(dish.id)
+
+      assert has_element?(
+               lv,
+               "#load-bar-#{dish.id} [data-recommended-rest]",
+               "Recommended rest 30m"
+             )
+
+      render_hook(lv, "move_dish", %{
+        "id" => dish.id,
+        "delta_minutes" => -30,
+        "appliance_id" => ""
+      })
+
+      assert has_element?(lv, "#load-bar-#{dish.id} [data-rest-label]", "45m rest")
+
+      assert %{cook_offset_minutes: -15, serve_offset_minutes: 0, rest_minutes: 30} =
+               Meals.get_meal_dish!(dish.id)
+    end
+
+    test "the actual gap drives rest labels and timeline chips when recommended rest is zero", %{
+      conn: conn,
+      path: path,
+      dish: dish
+    } do
+      {:ok, dish} = Meals.update_meal_dish(dish, %{rest_minutes: 0})
+      {:ok, lv, _} = live(conn, path)
+
+      render_hook(lv, "move_dish", %{
+        "id" => dish.id,
+        "delta_minutes" => -30,
+        "appliance_id" => ""
+      })
+
+      assert %{cook_offset_minutes: -30, serve_offset_minutes: 0, rest_minutes: 0} =
+               Meals.get_meal_dish!(dish.id)
+
+      assert has_element?(lv, "#load-bar-#{dish.id} [data-rest-label]", "30m rest")
+      refute has_element?(lv, "#load-bar-#{dish.id} [data-recommended-rest]")
+
+      assert has_element?(
+               lv,
+               "#dish-card-#{dish.id} [data-timeline-step='Out'][data-time='780']"
+             )
+
+      assert has_element?(
+               lv,
+               "#dish-card-#{dish.id} [data-timeline-step='Serve'][data-time='810']"
+             )
+
+      refute has_element?(lv, "#dish-card-#{dish.id} [data-timeline-step='Out & serve']")
+    end
+
+    test "a cook end after dinner is described without a negative rest duration", %{
+      conn: conn,
+      path: path,
+      dish: dish
+    } do
+      {:ok, lv, _} = live(conn, path)
+
+      render_hook(lv, "move_dish", %{
+        "id" => dish.id,
+        "delta_minutes" => 45,
+        "appliance_id" => ""
+      })
+
+      refute has_element?(lv, "#load-bar-#{dish.id} [data-rest-label]")
+      assert has_element?(lv, "#kitchen-load[data-span='105']")
+
+      assert %{cook_offset_minutes: 45, serve_offset_minutes: 0} =
+               Meals.get_meal_dish!(dish.id)
+
+      assert has_element?(
+               lv,
+               "#load-bar-#{dish.id} [data-rest-detail]",
+               "Finishes 15m after Dinner at (13:30)"
+             )
+    end
   end
 
   describe "courses and the run sheet" do

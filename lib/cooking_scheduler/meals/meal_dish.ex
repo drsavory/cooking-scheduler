@@ -38,6 +38,8 @@ defmodule CookingScheduler.Meals.MealDish do
     # Courses: minutes after (or, negative, before) the meal's serving time this dish is
     # ready. 0 means with the main.
     field :serve_offset_minutes, :integer, default: 0
+    # Meal-specific drag adjustment: moves prep/cook/out but leaves serving fixed (ADR 0050).
+    field :cook_offset_minutes, :integer, default: 0
     field :prep_day, Ecto.Enum, values: @prep_days, default: :before_cooking
     field :notes, :string
     # What to do, briefly, one thing per line (ADR 0038).
@@ -155,7 +157,7 @@ defmodule CookingScheduler.Meals.MealDish do
   def title(%{name: name}), do: name
 
   @fields ~w(name method prep_minutes cook_minutes rest_minutes temp temp_unit ring_size oven_share
-             appliance_id notes prep_steps cook_steps link ingredients_in prepped serve_offset_minutes prep_day next_time
+             appliance_id notes prep_steps cook_steps link ingredients_in prepped serve_offset_minutes cook_offset_minutes prep_day next_time
              size_unit minutes_per_size base_minutes size done_temp done_temp_unit batches)a
 
   def changeset(dish, attrs) do
@@ -167,6 +169,7 @@ defmodule CookingScheduler.Meals.MealDish do
     |> RecipeLink.validate(:link)
     |> default_zero([:prep_minutes, :cook_minutes, :rest_minutes, :base_minutes])
     |> validate_serve_offset()
+    |> validate_cook_offset()
     |> validate_sizing()
     |> validate_done_temp()
     |> validate_number(:size, greater_than: 0, less_than: 100)
@@ -242,6 +245,17 @@ defmodule CookingScheduler.Meals.MealDish do
       greater_than_or_equal_to: -360,
       less_than_or_equal_to: 360,
       message: "keep courses within 6 hours of the meal"
+    )
+  end
+
+  # Dragging moves cooking relative to its recommended plan, not the course serving time.
+  defp validate_cook_offset(changeset) do
+    changeset
+    |> update_change(:cook_offset_minutes, &(&1 || 0))
+    |> validate_number(:cook_offset_minutes,
+      greater_than_or_equal_to: -360,
+      less_than_or_equal_to: 360,
+      message: "keep cooking within 6 hours of its recommended time"
     )
   end
 
